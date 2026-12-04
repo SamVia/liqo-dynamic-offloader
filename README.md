@@ -5,9 +5,9 @@
 # liqo-dynamic-offloader
 *Read this in other languages: [Italiano](./docs/README.it.md)*
 
-An event-driven Kubernetes operator for the automatic recovery of workloads that get stuck in `OffloadingBackOff` during Liqo offloading to a remote cluster.
+An event-driven Kubernetes operator that automates the lifecycle of Liqo offloaded namespaces. It makes it possible to enable namespace offloading on demand only when remote workloads require it, and automatically remove it once it is no longer needed, reducing the manual configuration currently required by Liqo.
 
-The operator observes pod updates and the state produced by the Liqo Virtual Kubelet, temporarily enables offloading for the involved namespace, forces a workload retry, and removes the configuration when there are no more active remote pods.
+The operator watches pod updates and the state reported by the Liqo Virtual Kubelet: whenever a workload targets a remote cluster in a non-offloaded namespace (`OffloadingBackOff`), it provisions the required `NamespaceOffloading` policy, triggers workload synchronization, and revokes the policy after a configurable grace period once all remote pods complete.
 
 ## Overview
 
