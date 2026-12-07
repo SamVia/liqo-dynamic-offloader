@@ -2,18 +2,18 @@ package controllers
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -49,7 +49,7 @@ type LiqoTrapReconciler struct {
 	// MaxForceSyncAttempts bounds the force-sync patches applied to one pod;
 	// 0 means unlimited.
 	MaxForceSyncAttempts int
-	Recorder             record.EventRecorder
+	Recorder             events.EventRecorder
 	DryRun               bool
 }
 
@@ -66,6 +66,7 @@ const maxForceSyncDelay = 5 * time.Minute
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=offloading.liqo.io,resources=namespaceoffloadings,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile handles pods trapped in Liqo's OffloadingBackOff state. It first
 // ensures that the namespace has an offloading policy, then waits for Liqo's
@@ -129,39 +130,34 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	offloadCR := &unstructured.Unstructured{}
-	offloadCR.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "offloading.liqo.io",
-		Version: "v1beta1",
-		Kind:    "NamespaceOffloading",
-	})
-
-	err := r.Get(ctx, client.ObjectKey{Name: "offloading", Namespace: namespaceName}, offloadCR)
+	offloadCR := &offloadingv1beta1.NamespaceOffloading{}
+	err := r.Get(ctx, client.ObjectKey{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespaceName}, offloadCR)
 
 	if apierrors.IsNotFound(err) {
 		// Create the minimum policy required to let Liqo establish remote
 		// placement before the trapped pod is checked again.
-		offloadCR.SetName("offloading")
-		offloadCR.SetNamespace(namespaceName)
-		spec := map[string]interface{}{
-			"namespaceMappingStrategy": "DefaultName",
-			"podOffloadingStrategy":    "LocalAndRemote",
+		clusterSelector := corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{}}
+		if len(r.TargetClusters) > 0 {
+			clusterSelector.NodeSelectorTerms = []corev1.NodeSelectorTerm{{
+				MatchExpressions: []corev1.NodeSelectorRequirement{{
+					Key:      consts.RemoteClusterID,
+					Operator: corev1.NodeSelectorOpIn,
+					Values:   append([]string(nil), r.TargetClusters...),
+				}},
+			}}
 		}
 
-		if len(r.TargetClusters) > 0 {
-			selector := corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-				MatchExpressions: []corev1.NodeSelectorRequirement{{
-					Key: "liqo.io/remote-cluster-id", Operator: corev1.NodeSelectorOpIn,
-					Values: append([]string(nil), r.TargetClusters...),
-				}},
-			}}}
-			selectorMap, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&selector)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			spec["clusterSelector"] = selectorMap
+		offloadCR = &offloadingv1beta1.NamespaceOffloading{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      consts.DefaultNamespaceOffloadingName,
+				Namespace: namespaceName,
+			},
+			Spec: offloadingv1beta1.NamespaceOffloadingSpec{
+				NamespaceMappingStrategy: offloadingv1beta1.DefaultNameMappingStrategyType,
+				PodOffloadingStrategy:    offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType,
+				ClusterSelector:          clusterSelector,
+			},
 		}
-		offloadCR.Object["spec"] = spec
 
 		if r.DryRun {
 			// The policy is never created in dry-run, so a requeue would only
@@ -213,8 +209,8 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// Stop retrying a pod that never recovers, for example because the
 		// policy excludes its cluster or the remote cluster is down.
 		logger.Info("Force-sync limit reached. Giving up on the pod.", "pod", podName, "attempts", attempts)
-		r.recordEvent(&stuckPod, corev1.EventTypeWarning, "ForceSyncLimitReached",
-			fmt.Sprintf("Still in OffloadingBackOff after %d force-sync attempts. Check the NamespaceOffloading policy and the remote cluster, then delete the pod to retry.", attempts))
+		r.recordEvent(&stuckPod, corev1.EventTypeWarning, "ForceSyncLimitReached", "ForceSync",
+			"Still in OffloadingBackOff after %d force-sync attempts. Check the NamespaceOffloading policy and the remote cluster, then delete the pod to retry.", attempts)
 		return ctrl.Result{}, nil
 	}
 	if attempts > 0 {
@@ -344,9 +340,9 @@ func forceSyncDelay(base time.Duration, attempts int) time.Duration {
 }
 
 // recordEvent emits a Kubernetes event when a recorder is configured.
-func (r *LiqoTrapReconciler) recordEvent(obj runtime.Object, eventType, reason, message string) {
+func (r *LiqoTrapReconciler) recordEvent(obj runtime.Object, eventType, reason, action, note string, args ...any) {
 	if r.Recorder != nil {
-		r.Recorder.Event(obj, eventType, reason, message)
+		r.Recorder.Eventf(obj, nil, eventType, reason, action, note, args...)
 	}
 }
 
@@ -389,6 +385,7 @@ func LiqoTrapPredicate() predicate.Predicate {
 // predicate before requests enter the controller work queue.
 func (r *LiqoTrapReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("liqo-trap").
 		For(&corev1.Pod{}).
 		WithEventFilter(LiqoTrapPredicate()).
 		Complete(r)

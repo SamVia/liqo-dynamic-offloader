@@ -6,17 +6,29 @@ import (
 	"testing"
 	"time"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+func newCleanupTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add corev1 to scheme: %v", err)
+	}
+	if err := offloadingv1beta1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add offloadingv1beta1 to scheme: %v", err)
+	}
+	return s
+}
 
 // Helper function to mock a Namespace used by the cleanup reconciler.
 func createCleanupNamespace(name string) *corev1.Namespace {
@@ -24,13 +36,15 @@ func createCleanupNamespace(name string) *corev1.Namespace {
 }
 
 // Helper function to mock the NamespaceOffloading CR with an optional timestamp.
-func createCleanupOffloadingCR(namespace string, emptySince string) *unstructured.Unstructured {
-	cr := &unstructured.Unstructured{}
-	cr.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-	cr.SetName("offloading")
-	cr.SetNamespace(namespace)
+func createCleanupOffloadingCR(namespace string, emptySince string) *offloadingv1beta1.NamespaceOffloading {
+	cr := &offloadingv1beta1.NamespaceOffloading{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consts.DefaultNamespaceOffloadingName,
+			Namespace: namespace,
+		},
+	}
 	if emptySince != "" {
-		cr.SetAnnotations(map[string]string{emptySinceAnnotation: emptySince})
+		cr.Annotations = map[string]string{emptySinceAnnotation: emptySince}
 	}
 	return cr
 }
@@ -40,8 +54,7 @@ func createCleanupOffloadingCR(namespace string, emptySince string) *unstructure
 // expired policy, and retaining policies while remote work is still active.
 func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newCleanupTestScheme(t)
 
 	tests := []struct {
 		name            string
@@ -90,7 +103,7 @@ func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 				createCleanupOffloadingCR("demo-ns", time.Now().UTC().Format(time.RFC3339)),
 				&corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{Name: "pending-remote-pod", Namespace: "demo-ns"},
-					Spec:       corev1.PodSpec{NodeSelector: map[string]string{"kubernetes.io/hostname": "cluster-remote"}},
+					Spec:       corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: "cluster-remote"}},
 					Status:     corev1.PodStatus{Phase: corev1.PodPending},
 				},
 			},
@@ -143,11 +156,12 @@ func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 				}).
 				Build()
 
+			recorder := events.NewFakeRecorder(100)
 			reconciler := &LiqoCleanupReconciler{
 				Client:             fakeClient,
 				TargetClusters:     []string{"cluster-remote"},
 				ExcludedNamespaces: []string{"*-system"},
-				Recorder:           record.NewFakeRecorder(100),
+				Recorder:           recorder,
 				CleanupDelay:       10 * time.Minute,
 				DryRun:             false,
 			}
@@ -158,15 +172,22 @@ func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 				t.Fatalf("Unexpected error: %v", err)
 			}
 
-			checkCR := &unstructured.Unstructured{}
-			checkCR.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-			err = fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: tt.namespace}, checkCR)
+			checkCR := &offloadingv1beta1.NamespaceOffloading{}
+			err = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: tt.namespace}, checkCR)
 
 			switch tt.expectState {
 			case "deleted":
 				// Expired empty namespaces must lose their offloading policy.
 				if err == nil {
 					t.Errorf("Expected NamespaceOffloading to be deleted")
+				}
+				select {
+				case event := <-recorder.Events:
+					if !strings.Contains(event, "Normal SuccessfulCleanup") {
+						t.Errorf("Unexpected cleanup event %q; want Normal SuccessfulCleanup", event)
+					}
+				default:
+					t.Errorf("Expected SuccessfulCleanup event, got none")
 				}
 			case "annotated":
 				// The first empty observation starts the durable countdown.
@@ -198,8 +219,7 @@ func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 }
 func TestLiqoCleanupReconciler_EdgeCases(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newCleanupTestScheme(t)
 
 	namespace := "default"
 	ns := createCleanupNamespace(namespace)
@@ -222,9 +242,8 @@ func TestLiqoCleanupReconciler_EdgeCases(t *testing.T) {
 	if _, err := reconcilerZero.Reconcile(ctx, req); err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-	checkCR := &unstructured.Unstructured{}
-	checkCR.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-	_ = fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: namespace}, checkCR)
+	checkCR := &offloadingv1beta1.NamespaceOffloading{}
+	_ = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespace}, checkCR)
 	if checkCR.GetAnnotations()[emptySinceAnnotation] != "" {
 		t.Errorf("Expected annotation NOT to be set because CleanupDelay is 0")
 	}
@@ -243,7 +262,7 @@ func TestLiqoCleanupReconciler_EdgeCases(t *testing.T) {
 		// The annotation is never written in dry-run, so a requeue would loop forever.
 		t.Errorf("Dry-run must not requeue, got RequeueAfter=%v", result.RequeueAfter)
 	}
-	_ = fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: namespace}, checkCR)
+	_ = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespace}, checkCR)
 	if checkCR.GetAnnotations()[emptySinceAnnotation] != "" {
 		t.Errorf("Expected annotation NOT to be set because DryRun is true")
 	}
@@ -254,8 +273,7 @@ func TestLiqoCleanupReconciler_EdgeCases(t *testing.T) {
 // policy at once.
 func TestLiqoCleanupReconciler_InvalidEmptySince(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newCleanupTestScheme(t)
 
 	namespace := "default"
 	fakeClient := fake.NewClientBuilder().
@@ -265,7 +283,7 @@ func TestLiqoCleanupReconciler_InvalidEmptySince(t *testing.T) {
 			return []string{obj.GetNamespace()}
 		}).
 		Build()
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	reconciler := &LiqoCleanupReconciler{
 		Client:       fakeClient,
 		CleanupDelay: 10 * time.Minute,
@@ -282,9 +300,8 @@ func TestLiqoCleanupReconciler_InvalidEmptySince(t *testing.T) {
 	}
 
 	// The policy must survive, with a readable and recent countdown start.
-	checkCR := &unstructured.Unstructured{}
-	checkCR.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: namespace}, checkCR); err != nil {
+	checkCR := &offloadingv1beta1.NamespaceOffloading{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespace}, checkCR); err != nil {
 		t.Fatalf("Policy was deleted, want it kept: %v", err)
 	}
 	restartedAt, err := time.Parse(time.RFC3339, checkCR.GetAnnotations()[emptySinceAnnotation])

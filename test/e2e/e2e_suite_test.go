@@ -24,10 +24,13 @@ import (
 	"testing"
 	"time"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 )
@@ -112,7 +115,10 @@ var _ = BeforeSuite(func() {
 
 	restCfg, err := config.GetConfigWithContext(kubeContext(cfg.localCluster))
 	Expect(err).NotTo(HaveOccurred())
-	k8sClient, err = client.New(restCfg, client.Options{})
+	e2eScheme := runtime.NewScheme()
+	Expect(clientgoscheme.AddToScheme(e2eScheme)).To(Succeed())
+	Expect(offloadingv1beta1.AddToScheme(e2eScheme)).To(Succeed())
+	k8sClient, err = client.New(restCfg, client.Options{Scheme: e2eScheme})
 	Expect(err).NotTo(HaveOccurred())
 	clientset, err = kubernetes.NewForConfig(restCfg)
 	Expect(err).NotTo(HaveOccurred())
@@ -154,7 +160,7 @@ var _ = BeforeSuite(func() {
 	// Without this, specs asserting that nothing happens could pass only
 	// because the new pod is still waiting for the previous lease to expire.
 	Eventually(operatorLogs).WithTimeout(2 * time.Minute).
-		Should(ContainSubstring("successfully acquired lease"))
+		Should(MatchRegexp("(?i)successfully acquired lease"))
 })
 
 var _ = AfterSuite(func() {

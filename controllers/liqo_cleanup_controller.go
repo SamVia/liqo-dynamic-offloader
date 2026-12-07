@@ -2,16 +2,16 @@ package controllers
 
 import (
 	"context"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -50,7 +50,7 @@ type LiqoCleanupReconciler struct {
 	ExcludedNamespaces []string
 	WhitelistLabels    map[string]string
 	BlacklistLabels    map[string]string
-	Recorder           record.EventRecorder
+	Recorder           events.EventRecorder
 	CleanupDelay       time.Duration
 	DryRun             bool
 }
@@ -62,6 +62,7 @@ const emptySinceAnnotation = "dynamic-offloader.liqo.io/empty-since"
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=offloading.liqo.io,resources=namespaceoffloadings,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 // Reconcile removes a NamespaceOffloading policy after the namespace has
 // remained free of active remote workloads for the configured cleanup delay.
@@ -89,14 +90,8 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, nil
 	}
 
-	offloadCR := &unstructured.Unstructured{}
-	offloadCR.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "offloading.liqo.io",
-		Version: "v1beta1",
-		Kind:    "NamespaceOffloading",
-	})
-
-	if err := r.Get(ctx, client.ObjectKey{Name: "offloading", Namespace: namespace}, offloadCR); err != nil {
+	offloadCR := &offloadingv1beta1.NamespaceOffloading{}
+	if err := r.Get(ctx, client.ObjectKey{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespace}, offloadCR); err != nil {
 		// Cleanup is already complete when the policy no longer exists.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -189,10 +184,8 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			}
 			logger.Info("Invalid empty-since annotation. Restarted cleanup countdown.",
 				"namespace", namespace, "invalidValue", emptySinceStr, "emptySince", restartedAt)
-			if r.Recorder != nil {
-				r.Recorder.Event(offloadCR, corev1.EventTypeWarning, "InvalidEmptySince",
-					fmt.Sprintf("Ignored invalid %s value %q; cleanup countdown restarted at %s.", emptySinceAnnotation, emptySinceStr, restartedAt))
-			}
+			r.recordEvent(offloadCR, corev1.EventTypeWarning, "InvalidEmptySince", "RestartCleanupCountdown",
+				"Ignored invalid %s value %q; cleanup countdown restarted at %s.", emptySinceAnnotation, emptySinceStr, restartedAt)
 			return ctrl.Result{RequeueAfter: r.CleanupDelay}, nil
 		}
 		if time.Since(emptySince) >= r.CleanupDelay {
@@ -205,7 +198,8 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				}
 				logger.Info("Successfully deleted NamespaceOffloading. Namespace isolation restored.", "namespace", namespace)
 				liqoCleanupNamespacesTotal.Inc()
-				r.Recorder.Event(offloadCR, corev1.EventTypeNormal, "Successful Cleanup", "Namespace isolation restored: offloading policy revoked.")
+				r.recordEvent(offloadCR, corev1.EventTypeNormal, "SuccessfulCleanup", "RevokeOffloading",
+					"Namespace isolation restored: offloading policy revoked.")
 			} else {
 				// Dry-run preserves the countdown and reports the deletion that
 				// would have occurred without changing cluster state.
@@ -298,16 +292,16 @@ func (r *LiqoCleanupReconciler) podTargetsAllowedCluster(ctx context.Context, po
 	if pod.Spec.NodeSelector == nil {
 		return false
 	}
-	if pod.Spec.NodeSelector["liqo.io/type"] == "virtual-node" {
+	if pod.Spec.NodeSelector[consts.TypeLabel] == consts.TypeNode {
 		return true
 	}
-	if remoteID, ok := pod.Spec.NodeSelector["liqo.io/remote-cluster-id"]; ok {
+	if remoteID, ok := pod.Spec.NodeSelector[consts.RemoteClusterID]; ok {
 		if len(r.TargetClusters) > 0 {
 			return r.clusterAllowed(remoteID)
 		}
 		return true
 	}
-	target := pod.Spec.NodeSelector["kubernetes.io/hostname"]
+	target := pod.Spec.NodeSelector[corev1.LabelHostname]
 	if len(r.TargetClusters) > 0 {
 		return r.clusterAllowed(target)
 	}
@@ -327,19 +321,26 @@ func (r *LiqoCleanupReconciler) clusterAllowed(clusterID string) bool {
 // isLiqoRemotePod identifies pods associated with a Liqo remote cluster through
 // Liqo metadata or remote scheduling information.
 func (r *LiqoCleanupReconciler) isLiqoRemotePod(ctx context.Context, pod *corev1.Pod) bool {
-	remoteClusterID := pod.Labels["liqo.io/remote-cluster-id"]
+	remoteClusterID := pod.Labels[consts.RemoteClusterID]
 	if remoteClusterID == "" {
-		remoteClusterID = pod.Annotations["liqo.io/remote-cluster-id"]
+		remoteClusterID = pod.Annotations[consts.RemoteClusterID]
 	}
 	if len(r.TargetClusters) == 0 {
 		return remoteClusterID != "" || r.checkRemoteNode(ctx, pod.Spec.NodeName) || strings.HasPrefix(pod.Spec.NodeName, "virtual-node-")
 	}
-	return r.clusterAllowed(remoteClusterID) || r.clusterAllowed(pod.Spec.NodeName) || r.clusterAllowed(pod.Spec.NodeSelector["kubernetes.io/hostname"]) || r.clusterAllowed(pod.Spec.NodeSelector["liqo.io/remote-cluster-id"])
+	return r.clusterAllowed(remoteClusterID) || r.clusterAllowed(pod.Spec.NodeName) || r.clusterAllowed(pod.Spec.NodeSelector[corev1.LabelHostname]) || r.clusterAllowed(pod.Spec.NodeSelector[consts.RemoteClusterID])
+}
+
+// recordEvent emits a Kubernetes event when a recorder is configured.
+func (r *LiqoCleanupReconciler) recordEvent(obj runtime.Object, eventType, reason, action, note string, args ...any) {
+	if r.Recorder != nil {
+		r.Recorder.Eventf(obj, nil, eventType, reason, action, note, args...)
+	}
 }
 
 // isLiqoRemoteNode identifies Liqo virtual nodes by metadata or name prefix.
 func isLiqoRemoteNode(node corev1.Node) bool {
-	return node.Labels["liqo.io/remote-cluster-id"] != "" || strings.HasPrefix(node.Name, "virtual-node-") || node.Labels["liqo.io/type"] == "virtual-node"
+	return node.Labels[consts.RemoteClusterID] != "" || strings.HasPrefix(node.Name, "virtual-node-") || node.Labels[consts.TypeLabel] == consts.TypeNode
 }
 
 // LiqoCleanupPredicate filters events to pod lifecycle changes that can alter
@@ -375,6 +376,7 @@ func (r *LiqoCleanupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("liqo-cleanup").
 		For(&corev1.Pod{}).
 		WithEventFilter(LiqoCleanupPredicate()).
 		Complete(r)

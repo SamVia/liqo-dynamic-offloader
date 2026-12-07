@@ -6,20 +6,33 @@ import (
 	"testing"
 	"time"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
+
+func newTrapTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	s := runtime.NewScheme()
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add corev1 to scheme: %v", err)
+	}
+	if err := offloadingv1beta1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add offloadingv1beta1 to scheme: %v", err)
+	}
+	return s
+}
 
 // Helper function to mock a Namespace with optional labels.
 func createNamespace(name string, labels map[string]string) *corev1.Namespace {
@@ -36,7 +49,7 @@ func createStuckPod(name, namespace string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: corev1.PodSpec{
-			NodeSelector: map[string]string{"kubernetes.io/hostname": "cluster-remote"},
+			NodeSelector: map[string]string{corev1.LabelHostname: "cluster-remote"},
 		},
 		Status: corev1.PodStatus{Reason: "OffloadingBackOff"},
 	}
@@ -52,21 +65,20 @@ func createTerminatingPod(name, namespace string) *corev1.Pod {
 			DeletionTimestamp: &now,
 			Finalizers:        []string{"dummy-finalizer"},
 		},
-		Spec:   corev1.PodSpec{NodeSelector: map[string]string{"kubernetes.io/hostname": "cluster-remote"}},
+		Spec:   corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: "cluster-remote"}},
 		Status: corev1.PodStatus{Reason: "OffloadingBackOff"},
 	}
 }
 
 // Helper function to mock an existing NamespaceOffloading CR.
-func createTrapOffloadingCR(namespace string) *unstructured.Unstructured {
-	offloadCR := &unstructured.Unstructured{}
-	offloadCR.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading",
-	})
-	offloadCR.SetName("offloading")
-	offloadCR.SetNamespace(namespace)
-	offloadCR.SetUID(types.UID("mock-uid-trap"))
-	return offloadCR
+func createTrapOffloadingCR(namespace string) *offloadingv1beta1.NamespaceOffloading {
+	return &offloadingv1beta1.NamespaceOffloading{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consts.DefaultNamespaceOffloadingName,
+			Namespace: namespace,
+			UID:       types.UID("mock-uid-trap"),
+		},
+	}
 }
 
 // TestLiqoTrapReconciler_Reconcile verifies the complete remediation workflow:
@@ -75,8 +87,7 @@ func createTrapOffloadingCR(namespace string) *unstructured.Unstructured {
 // and detecting OffloadingBackOff in nested container status.
 func TestLiqoTrapReconciler_Reconcile(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	tests := []struct {
 		name                string
@@ -269,9 +280,8 @@ func TestLiqoTrapReconciler_Reconcile(t *testing.T) {
 
 			// Verify whether remediation created or preserved the policy expected
 			// for this scenario.
-			checkCR := &unstructured.Unstructured{}
-			checkCR.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-			err = fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: tt.namespace}, checkCR)
+			checkCR := &offloadingv1beta1.NamespaceOffloading{}
+			err = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: tt.namespace}, checkCR)
 
 			if tt.expectPolicyCreated && apierrors.IsNotFound(err) {
 				t.Errorf("Expected NamespaceOffloading to exist")
@@ -300,8 +310,7 @@ func TestLiqoTrapReconciler_Reconcile(t *testing.T) {
 // NamespaceOffloading creations increments when a missing policy is created.
 func TestLiqoTrapController_Metrics(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	initialCount := testutil.ToFloat64(liqoTrapOffloadingsCreatedTotal)
 
@@ -330,8 +339,7 @@ func TestLiqoTrapController_Metrics(t *testing.T) {
 // TestLiqoTrapReconciler_AllowedNamespaces verifies inclusion filtering using globbing.
 func TestLiqoTrapReconciler_AllowedNamespaces(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	tests := []struct {
 		name                string
@@ -371,9 +379,8 @@ func TestLiqoTrapReconciler_AllowedNamespaces(t *testing.T) {
 				t.Fatalf("Unexpected error: %v", err)
 			}
 
-			checkCR := &unstructured.Unstructured{}
-			checkCR.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-			err := fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: tt.namespace}, checkCR)
+			checkCR := &offloadingv1beta1.NamespaceOffloading{}
+			err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: tt.namespace}, checkCR)
 
 			if tt.expectPolicyCreated && apierrors.IsNotFound(err) {
 				t.Errorf("Expected NamespaceOffloading to be created for %s", tt.namespace)
@@ -385,8 +392,7 @@ func TestLiqoTrapReconciler_AllowedNamespaces(t *testing.T) {
 }
 func TestLiqoTrapReconciler_InitContainerAndDryRun(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	namespace := "default"
 	podName := "init-trapped-pod"
@@ -424,7 +430,7 @@ func TestLiqoTrapReconciler_InitContainerAndDryRun(t *testing.T) {
 	// Because it was a DryRun, the pod should NOT have the force-sync annotation applied
 	var checkPod corev1.Pod
 	_ = fakeClient.Get(ctx, types.NamespacedName{Name: podName, Namespace: namespace}, &checkPod)
-	if checkPod.GetAnnotations()["dynamic-offloader.liqo.io/force-sync"] != "" {
+	if checkPod.GetAnnotations()[forceSyncAnnotation] != "" {
 		t.Errorf("Expected force-sync annotation NOT to be set because DryRun is true")
 	}
 }
@@ -434,8 +440,7 @@ func TestLiqoTrapReconciler_InitContainerAndDryRun(t *testing.T) {
 // is waited for instead of being used.
 func TestLiqoTrapReconciler_ForceSyncLimits(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	const backoff = time.Second
 	stuckPodWith := func(attempts string, lastSync time.Time) *corev1.Pod {
@@ -446,7 +451,7 @@ func TestLiqoTrapReconciler_ForceSyncLimits(t *testing.T) {
 		}
 		return pod
 	}
-	deletingPolicy := func() *unstructured.Unstructured {
+	deletingPolicy := func() *offloadingv1beta1.NamespaceOffloading {
 		policy := createTrapOffloadingCR("default")
 		now := metav1.Now()
 		policy.SetDeletionTimestamp(&now)
@@ -457,7 +462,7 @@ func TestLiqoTrapReconciler_ForceSyncLimits(t *testing.T) {
 	tests := []struct {
 		name            string
 		pod             *corev1.Pod
-		policy          *unstructured.Unstructured
+		policy          *offloadingv1beta1.NamespaceOffloading
 		expectAttempts  string
 		expectRequeue   time.Duration
 		expectEventPart string
@@ -509,7 +514,7 @@ func TestLiqoTrapReconciler_ForceSyncLimits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fakeClient := fake.NewClientBuilder().WithScheme(s).
 				WithObjects(createNamespace("default", nil), tt.pod, tt.policy).Build()
-			recorder := record.NewFakeRecorder(10)
+			recorder := events.NewFakeRecorder(10)
 			reconciler := &LiqoTrapReconciler{
 				Client:               fakeClient,
 				BackoffDuration:      backoff,
@@ -571,8 +576,7 @@ func TestForceSyncDelay(t *testing.T) {
 // policy is created and the pod is not patched.
 func TestLiqoTrapReconciler_RecoveredPod(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	recoveredPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "default"},
@@ -596,9 +600,8 @@ func TestLiqoTrapReconciler_RecoveredPod(t *testing.T) {
 		t.Errorf("RequeueAfter = %v; want no requeue for a recovered pod", result.RequeueAfter)
 	}
 
-	policy := &unstructured.Unstructured{}
-	policy.SetGroupVersionKind(schema.GroupVersionKind{Group: "offloading.liqo.io", Version: "v1beta1", Kind: "NamespaceOffloading"})
-	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "offloading", Namespace: "default"}, policy); !apierrors.IsNotFound(err) {
+	policy := &offloadingv1beta1.NamespaceOffloading{}
+	if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "default"}, policy); !apierrors.IsNotFound(err) {
 		t.Errorf("A NamespaceOffloading was created for a pod that is not trapped")
 	}
 
@@ -613,8 +616,7 @@ func TestLiqoTrapReconciler_RecoveredPod(t *testing.T) {
 // race to create the policy is not treated as an error.
 func TestLiqoTrapReconciler_PolicyCreatedConcurrently(t *testing.T) {
 	ctx := context.TODO()
-	s := scheme.Scheme
-	_ = corev1.AddToScheme(s)
+	s := newTrapTestScheme(t)
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(createNamespace("default", nil), createStuckPod("stuck-pod", "default")).
@@ -637,4 +639,68 @@ func TestLiqoTrapReconciler_PolicyCreatedConcurrently(t *testing.T) {
 	if result.RequeueAfter != reconciler.BackoffDuration {
 		t.Errorf("RequeueAfter = %v; want %v to check the pod again", result.RequeueAfter, reconciler.BackoffDuration)
 	}
+}
+
+// TestLiqoTrapReconciler_ClusterSelectorSpec verifies that created
+// NamespaceOffloading policies populate ClusterSelector with TargetClusters
+// when configured, or initialize an empty NodeSelectorTerms slice otherwise.
+func TestLiqoTrapReconciler_ClusterSelectorSpec(t *testing.T) {
+	ctx := context.TODO()
+	s := newTrapTestScheme(t)
+
+	t.Run("With TargetClusters sets RemoteClusterID In expression", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(s).
+			WithObjects(createNamespace("targeted", nil), createStuckPod("stuck-pod", "targeted")).Build()
+		reconciler := &LiqoTrapReconciler{
+			Client:          fakeClient,
+			TargetClusters:  []string{"cluster-a", "cluster-b"},
+			BackoffDuration: time.Millisecond,
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stuck-pod", Namespace: "targeted"}}
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+
+		policy := &offloadingv1beta1.NamespaceOffloading{}
+		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "targeted"}, policy); err != nil {
+			t.Fatalf("Expected NamespaceOffloading to exist: %v", err)
+		}
+		if policy.Spec.NamespaceMappingStrategy != offloadingv1beta1.DefaultNameMappingStrategyType {
+			t.Errorf("NamespaceMappingStrategy = %q; want %q", policy.Spec.NamespaceMappingStrategy, offloadingv1beta1.DefaultNameMappingStrategyType)
+		}
+		if policy.Spec.PodOffloadingStrategy != offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType {
+			t.Errorf("PodOffloadingStrategy = %q; want %q", policy.Spec.PodOffloadingStrategy, offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType)
+		}
+		terms := policy.Spec.ClusterSelector.NodeSelectorTerms
+		if len(terms) != 1 || len(terms[0].MatchExpressions) != 1 {
+			t.Fatalf("Unexpected ClusterSelector terms: %+v", terms)
+		}
+		expr := terms[0].MatchExpressions[0]
+		if expr.Key != consts.RemoteClusterID || expr.Operator != corev1.NodeSelectorOpIn || len(expr.Values) != 2 || expr.Values[0] != "cluster-a" || expr.Values[1] != "cluster-b" {
+			t.Errorf("Unexpected ClusterSelector expression: %+v", expr)
+		}
+	})
+
+	t.Run("Without TargetClusters initializes empty NodeSelectorTerms", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(s).
+			WithObjects(createNamespace("untargeted", nil), createStuckPod("stuck-pod", "untargeted")).Build()
+		reconciler := &LiqoTrapReconciler{
+			Client:          fakeClient,
+			BackoffDuration: time.Millisecond,
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stuck-pod", Namespace: "untargeted"}}
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+
+		policy := &offloadingv1beta1.NamespaceOffloading{}
+		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "untargeted"}, policy); err != nil {
+			t.Fatalf("Expected NamespaceOffloading to exist: %v", err)
+		}
+		if len(policy.Spec.ClusterSelector.NodeSelectorTerms) != 0 {
+			t.Errorf("Expected empty NodeSelectorTerms, got: %+v", policy.Spec.ClusterSelector.NodeSelectorTerms)
+		}
+	})
 }
