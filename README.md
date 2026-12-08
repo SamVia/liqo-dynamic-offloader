@@ -135,7 +135,7 @@ helm upgrade --install liqo-dynamic-offloader \
   charts/liqo-dynamic-offloader \
   --namespace liqo-system \
   --create-namespace \
-  --set image.tag=0.1.0 \
+  --set image.tag=0.2.0 \
   --set config.targetClusterIDs=cluster-remote
 ```
 

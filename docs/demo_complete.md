@@ -182,7 +182,7 @@ Pass `--dry-run` (`./scripts/3-demo-complete.sh --dry-run`) to log intended Trap
 | `TARGET_CLUSTER_ID` | Comma-separated Liqo target cluster IDs | `cluster-remote` |
 | `DEMO_REMOTE_CLUSTER` | Virtual node hostname targeted by test pods | `cluster-remote` |
 | `IMAGE_REPOSITORY` | Container image repository | `ghcr.io/samvia/liqo-dynamic-offloader` |
-| `IMAGE_TAG` | Container image tag (e.g. `0.1.0`) | `latest` |
+| `IMAGE_TAG` | Container image tag (e.g. `0.2.0`) | `latest` |
 | `IMAGE_PULL_POLICY` | Kubernetes image pull policy | `Always` |
 | `HELM_RELEASE` | Helm release name | `liqo-dynamic-offloader` |
 | `OPERATOR_NAMESPACE` | Namespace for the Helm release | `default` |
