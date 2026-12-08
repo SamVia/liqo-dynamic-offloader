@@ -1,81 +1,73 @@
 # Metrics & Observability
 
-This guide outlines the key Prometheus metrics available for monitoring, debugging, and demonstrating the **`liqo-dynamic-offloader`** operator.
+This document lists the Prometheus metrics exposed by `liqo-dynamic-offloader` and surrounding `controller-runtime` and Liqo components. When `metrics.enabled=true` is set in the Helm chart, metrics are served over HTTPS (`:8443`) through `kube-rbac-proxy` alongside a Prometheus Operator `ServiceMonitor`.
 
-> **Note on Tooling:** The metrics and PromQL queries in this document were analyzed and verified using **[k8s-metrics-explorer](https://github.com/SamVia/k8s-metrics-explorer)**, a standalone utility hosted on GitHub for scraping and exploring Kubernetes operator metrics.
+> **Note:** The metrics and PromQL queries below were tested with [k8s-metrics-explorer](https://github.com/SamVia/k8s-metrics-explorer).
 
-## 1. Core Operator Metrics (The Showcase)
+## 1. Custom Operator Metrics
 
-These custom metrics are emitted directly by the operator and are perfect for demonstrating the dynamic offloading lifecycle in real-time.
+Registered directly by the Trap and Cleanup controllers:
 
-| Metric | Type | What it tracks & Why it matters |
+| Metric | Type | What it tracks & what to look for |
 | --- | --- | --- |
-| `liqo_trap_offloadings_created_total` | Counter | Total offloading policies successfully created by the Trap Controller. Proves that pods trapped in OffloadingBackOff are dynamically remediated. |
-| `liqo_cleanup_namespaces_total` | Counter | Total offloading policies successfully revoked. A rising count during a demo visually proves that isolated namespaces are being automatically restored. |
-| `liqo_cleanup_active_remote_pods` | Gauge | Current remote (or gracefully terminating) pods per namespace. Drops to `0` exactly when the cleanup controller tears down the policy. |
+| `liqo_trap_offloadings_created_total` | Counter | `NamespaceOffloading` policies created by the Trap Controller. Increments each time a non-offloaded namespace receives remote pods in `OffloadingBackOff`. |
+| `liqo_cleanup_namespaces_total` | Counter | Idle `NamespaceOffloading` policies deleted by the Cleanup Controller. Rising alongside `liqo_trap_offloadings_created_total` confirms namespaces return to default isolation after workloads finish. |
+| `liqo_cleanup_active_remote_pods` | Gauge | Active or terminating remote pods per `namespace`. Remains `> 0` throughout graceful shutdown and drops to `0` right when the `--cleanup-delay` countdown begins. |
 
-## 2. Controller & Event Queue Health
+## 2. Controller & Workqueue Metrics
 
-Standard `controller-runtime` metrics that validate the operator's speed, reliability, and ability to handle high pod churn.
+Standard `controller-runtime` metrics (labeled by `controller="liqo-trap"` and `controller="liqo-cleanup"`):
 
-| Metric | Type | What it tracks & Why it matters |
+| Metric | Type | What it tracks & what to look for |
 | --- | --- | --- |
-| `controller_runtime_reconcile_errors_total` | Counter | Failed reconciliation attempts. A flat line at zero validates operator stability and correct RBAC permissions. |
-| `controller_runtime_reconcile_time_seconds` | Histogram | Reconciliation latency. Proves the operator can detect a trapped pod and inject the offloading policy in milliseconds. |
-| `workqueue_depth` | Gauge | Backlog of pod events. A baseline near zero proves the Trap Controller is instantly consuming pods entering `OffloadingBackOff`. |
-| `workqueue_unfinished_work_seconds` | Gauge | Time spent processing active items. Crucial for verifying that the configured `TRAP_BACKOFF` intervals are not stalling the queue. |
+| `controller_runtime_reconcile_errors_total` | Counter | Failed reconciliation attempts per controller. Should stay at `0` under healthy API connectivity and RBAC permissions. |
+| `controller_runtime_reconcile_time_seconds` | Histogram | Per-pass reconciliation latency. Stays in the millisecond range because backoff waits requeue items instead of sleeping in the worker. |
+| `workqueue_depth` | Gauge | Queued events waiting for a worker. A baseline near `0` indicates the controllers keep up with pod churn. |
+| `workqueue_unfinished_work_seconds` | Gauge | Time spent in currently executing reconciliations. Confirms `--trap-backoff` and `--cleanup-delay` timers yield workers cleanly rather than blocking the queue. |
 
-## 3. Cross-Cluster Infrastructure (Liqo)
+## 3. Liqo Peer & Webhook Metrics
 
-Because the operator relies on Liqo's underlying fabric, exposing these infrastructure metrics proves the tunnel is healthy and workloads are successfully offloaded.
+Useful Liqo metrics when correlating offloading behavior with cross-cluster connectivity:
 
-| Metric | Type | What it tracks & Why it matters |
+| Metric | Type | What it tracks & what to look for |
 | --- | --- | --- |
-| `liqo_peer_is_connected` | Gauge | Binary indicator (`1`=Up) of the WireGuard tunnel between local and remote clusters. |
-| `liqo_peer_latency_us` | Gauge | Inter-cluster microsecond latency. Helps correlate any pod scheduling delays with network latency. |
-| `liqo_peer_transmit_bytes_total` | Counter | Gateway throughput. Visually demonstrates active network traffic once the operator unsticks the pods and they boot remotely. |
-| `controller_runtime_webhook_latency_seconds` | Histogram | Liqo webhook latency. Tracks the delay introduced when the operator dynamically creates the `NamespaceOffloading` resource. |
+| `liqo_peer_is_connected` | Gauge | Tunnel health (`1` = connected) between local and remote clusters; check first if offloaded pods stay `Pending`. |
+| `liqo_peer_latency_us` | Gauge | Inter-cluster round-trip latency in microseconds, helpful for separating network delay from control-plane reconciliation time. |
+| `liqo_peer_transmit_bytes_total` | Counter | Outbound throughput across the Liqo gateway, confirming active cross-cluster traffic once pods start remotely. |
+| `controller_runtime_webhook_latency_seconds` | Histogram | Liqo admission webhook latency when `NamespaceOffloading` resources and reflected pods are mutated or validated. |
 
-## 4. Operator Resource Efficiency
+## 4. Process Runtime Metrics
 
-Baseline metrics to verify the operator remains lightweight in production environments.
+Go runtime and OS process metrics exported on the same endpoint:
 
-| Metric | Type | What it tracks & Why it matters |
+| Metric | Type | What it tracks & what to look for |
 | --- | --- | --- |
-| `process_resident_memory_bytes` | Gauge | Physical memory footprint (RSS). Confirms there are no memory leaks over extended periods of operation. |
-| `process_cpu_seconds_total` | Counter | Cumulative CPU time. Demonstrates the operator's minimal overhead while continuously watching cluster-wide pod events. |
-| `go_goroutines` | Gauge | Active Go routines. Ensures the independent Trap and Cleanup reconcilers terminate cleanly without leaking concurrency. |
+| `process_resident_memory_bytes` | Gauge | Resident memory (RSS) of the manager process; a flat baseline over repeated offload/cleanup cycles rules out informer or cache leaks. |
+| `process_cpu_seconds_total` | Counter | Cumulative CPU time consumed while watching cluster-wide pod events. |
+| `go_goroutines` | Gauge | Active goroutines; verifies reconciler workers stay bounded under load. |
 
----
+## Sample PromQL Queries
 
-## Grafana Dashboard Snippets
-
-Use these PromQL queries to quickly build a showcase dashboard for the operator:
-
-**Total Namespaces Successfully Remediated (Rate):**
+**Namespace policy cleanups (rate):**
 
 ```promql
 sum(rate(liqo_cleanup_namespaces_total[1m]))
-
 ```
 
-**Active Remote Pods Awaiting Cleanup:**
+**Namespaces with active remote pods:**
 
 ```promql
 liqo_cleanup_active_remote_pods > 0
-
 ```
 
-**Operator Error Rate (by Controller):**
+**Reconciliation error rate by controller:**
 
 ```promql
 sum by (controller) (rate(controller_runtime_reconcile_errors_total[1m]))
-
 ```
 
-**Cross-Cluster Network Throughput (Bytes/sec):**
+**Cross-cluster gateway throughput (bytes/s):**
 
 ```promql
 sum(rate(liqo_peer_transmit_bytes_total[1m]) + rate(liqo_peer_receive_bytes_total[1m]))
-
 ```

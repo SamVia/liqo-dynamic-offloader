@@ -37,7 +37,8 @@ helm upgrade --install "$HELM_RELEASE" charts/liqo-dynamic-offloader \
   --set-string config.trapBlacklistLabels="dynamic-offloader.liqo.io/ignore-trap=true" \
   --set config.trapBackoff="5s" \
   --set config.cleanupDelay="15s" \
-  --set config.dryRun="$DRY_RUN" >/dev/null
+  --set config.dryRun="$DRY_RUN" \
+  --set metrics.enabled=true >/dev/null
 
 echo "Waiting for the operator to become ready..."
 kubectl wait --for=condition=available "deployment/${HELM_RELEASE}" \
@@ -150,6 +151,8 @@ PF_PID=$!
 sleep 2
 if curl -s --max-time 2 http://localhost:18080/metrics >/dev/null 2>&1; then
   curl -s http://localhost:18080/metrics | grep -E '^liqo_' || true
+else
+  echo "Metrics endpoint unavailable on localhost:18080."
 fi
 kill "$PF_PID" 2>/dev/null || true
 
