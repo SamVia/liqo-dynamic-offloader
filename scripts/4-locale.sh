@@ -48,7 +48,7 @@ trap 'echo -e "\nDemo terminated. Killing operator and cleaning up..."; kill $OP
 
 echo "Waiting for the operator to compile and acquire leader lease..."
 timeout=60
-while ! grep -q "successfully acquired lease\|Starting workers" /tmp/liqo-operator-local.log; do
+while ! grep -qi "successfully acquired lease\|Starting workers" /tmp/liqo-operator-local.log; do
   sleep 1
   timeout=$((timeout-1))
   if [ $timeout -le 0 ]; then

@@ -1,12 +1,12 @@
 # Edge Cases & Resilience Testing
 
-This document outlines the testing strategies used to validate the robustness, concurrency handling, and state-reconciliation capabilities of the **Liqo Dynamic Offloader** operator.
+Four local integration scripts in `scripts/` test operator recovery after downtime, pod deletion during reconciliation, multi-namespace offloading across two peered clusters, and multi-cluster replica spread.
 
-We have provided four automated Bash scripts that demonstrate the operator's behavior under stressful or unexpected cluster conditions. The scripts run the operator locally against Kind clusters and automatically invoke the setup script to prepare the required clusters if they do not exist. Scripts 5, 7, and 8 compile the operator with `go build`; script 6 runs it with `go run`. All scripts include automated cleanup for local processes and test resources.
+Each script targets `kind` clusters, runs [`scripts/1-setup.sh`](../scripts/1-setup.sh) automatically if the required virtual nodes are not yet `Ready` (`1` remote cluster for scripts 5–6, `2` remote clusters for scripts 7–8), starts the operator on the host (`go build` in scripts 5, 7, and 8; `go run` in script 6), and removes its temporary namespaces and local process on exit.
 
-### Prerequisites
+## Prerequisites
 
-The scripts require Docker, Kind, `kubectl`, `liqoctl` (v1.2.0 or newer), Go (1.26+), and Bash, Git Bash, or WSL. Run them from the repository root:
+Docker, `kind`, `kubectl`, `liqoctl` v1.3.0 or newer, Go 1.27+, and Bash (Linux, WSL, or Git Bash). Run from the repository root:
 
 ```bash
 chmod +x scripts/*.sh
@@ -16,83 +16,47 @@ chmod +x scripts/*.sh
 ./scripts/8-test-multi-cluster-spread.sh
 ```
 
----
+## 1. Recovery After Operator Downtime (`5-test-resilience.sh`)
 
-## 1. Controller Resilience & State Reconciliation
-**Script:** `5-test-resilience.sh`
+**Scenario:** In production, an operator pod can be evicted, crash, or restart during a rolling upgrade while new workloads continue being scheduled and stall in `OffloadingBackOff`. Because Kubernetes controllers reconcile declarative cluster state rather than relying solely on live edge events, the operator must discover already-trapped pods on startup.
 
-### The Scenario
-In a production environment, an operator might crash, be evicted, or undergo a rolling update. During its downtime, cluster state continues to evolve (e.g., new pods are scheduled and become trapped).
+**What it runs:**
+1. Stops any local operator binary and scales any in-cluster `liqo-dynamic-offloader` deployment in `default` to `0` replicas.
+2. Deploys a remote-targeted workload that stalls in `OffloadingBackOff` and verifies that no `NamespaceOffloading` policy exists while the operator is down.
+3. Compiles and starts the operator locally against `cluster-remote`.
+4. Waits for leader lease acquisition and confirms that the initial informer cache sync picks up the existing pod, creates `NamespaceOffloading/offloading`, and brings the pod to `Running`.
 
-### What the Script Does
-1. Stops matching local operator processes and scales matching in-cluster operator deployments to `0` replicas (simulating downtime).
-2. Deploys a pod that requires offloading. The pod becomes stuck in `OffloadingBackOff`.
-3. Asserts that no `NamespaceOffloading` policy is created during the downtime.
-4. Starts the locally compiled operator binary with the configured target cluster.
-5. Waits for the operator to acquire the leader-election lease and reconcile the existing pod.
+## 2. Pod Deleted Mid-Reconciliation (`6-test-edge-case.sh`)
 
-### What it Proves
-This test demonstrates that the operator can recover from downtime using Kubernetes' declarative state rather than relying only on events received while it was running. Upon startup, the controller discovers the trapped pod and generates the required offloading policy.
+**Scenario:** A user or CI job aborts a deployment right after submission—after the pod has entered `OffloadingBackOff` and queued a reconciliation, but before `--trap-backoff` fires. Disappearing resources must resolve cleanly as no-ops without nil-pointer panics or crash loops.
 
----
+**What it runs:**
+1. Starts the operator locally with `--trap-backoff=5s`.
+2. Applies `trap-deployment` in `test-edge-case` and immediately deletes it in the next command, before the backoff window completes.
+3. Waits 10 seconds for queued events to drain and checks `/tmp/liqo-edge-case.log` to ensure no panic occurred (for deterministic `NotFound` path coverage, see `controllers/liqo_trap_controller_test.go`).
 
-## 2. Ghost Pods (Early Deletion)
-**Script:** `6-test-edge-case.sh`
+## 3. Multi-Namespace Offloading Across Two Clusters (`7-test-concurrency.sh`)
 
-### The Scenario
-A pod is scheduled and enters the `OffloadingBackOff` state, triggering a reconciliation event. However, before the operator's requeue timer expires (or before the worker thread picks up the event), the user or a CI/CD pipeline deletes the pod.
+**Scenario:** In a multi-tenant cluster, independent namespaces deploy remote workloads at the same time targeting different peered clusters. Because the reconciler requeues via the workqueue instead of sleeping inside the worker, one namespace waiting on `--trap-backoff` does not block another namespace from provisioning its policy.
 
-### What the Script Does
-1. Creates a trapped pod to trigger the controller.
-2. Immediately deletes the deployment/pod before the controller can finish its backoff cycle or act on it.
-3. Monitors the controller's logs for panics or crash loops.
+**What it runs:**
+1. Ensures two peered remote clusters (`cluster-remote` and `cluster-alpha`) are running via `scripts/1-setup.sh 2`.
+2. Compiles and starts the operator with `--target-cluster-ids="cluster-remote,cluster-alpha"` and `--trap-backoff=5s`.
+3. Creates `trap-deployment` in `test-cluster-remote` (pinned to `cluster-remote`) and `test-cluster-alpha` (pinned to `cluster-alpha`) back-to-back while their backoff windows overlap.
+4. Polls both namespaces until each has its own `NamespaceOffloading` resource and both pods report `Ready`.
 
-### What it Proves
-This test checks that the operator remains stable when a resource disappears during processing. The script specifically checks the local operator log for panics; this supports, but does not by itself prove, the expected `NotFound` handling in the reconciliation path.
+## 4. Multi-Cluster Replica Spread (`8-test-multi-cluster-spread.sh`)
 
----
+**Scenario:** Unlike script 7 (which pins one pod per namespace to a specific virtual node hostname), a single multi-replica service in one namespace (`test-cluster-spread`) wants to spread dynamically across all allowed remote peers (`liqo.io/type: virtual-node`) using native Kubernetes `topologySpreadConstraints`, and still clean up cleanly once scaled down.
 
-## 3. Multi-Cluster Concurrency
-**Script:** `7-test-concurrency.sh`
+**What it runs:**
+1. Starts the operator with `--target-cluster-ids="cluster-remote,cluster-alpha"`.
+2. Deploys the 4-replica `spread-deployment` in `test-cluster-spread` tolerating `virtual-node.liqo.io/not-allowed` with `topologySpreadConstraints` across `kubernetes.io/hostname`.
+3. Verifies that a single `NamespaceOffloading` policy admits both clusters and that all 4 replicas reach `Running` evenly across `cluster-remote` and `cluster-alpha`.
+4. Deletes the deployment and waits for the Cleanup Controller to revoke `NamespaceOffloading/offloading` once both remote clusters reach zero active pods.
 
-### The Scenario
-In a large multi-tenant cluster, multiple namespaces might deploy workloads targeting different remote clusters simultaneously. The operator must process these events concurrently without race conditions, blocking threads, or cross-contaminating namespace policies.
+**Sample output:**
 
-### What the Script Does
-1. Creates two isolated namespaces (`test-cluster-remote` and `test-cluster-alpha`).
-2. Applies two trapped deployments in sequence. Each deployment explicitly targets a different remote cluster.
-3. Waits for the operator to process the events.
-4. Verifies that a valid `NamespaceOffloading` policy is generated in *both* namespaces and that both workloads reach the expected state.
-
-### What it Proves
-This demonstrates that the controller can process offloading requests for multiple namespaces and target clusters without cross-contaminating their policies. Because the two deployments are applied sequentially, the script does not independently measure simultaneous request submission or prove a particular reconciliation scheduling order. The observed behavior is consistent with requeue-based reconciliation, which avoids blocking a worker with a synchronous `time.Sleep()`.
-
----
-
-## 4. Multi-Cluster Pod Distribution (Topology Spread)
-**Script:** `8-test-multi-cluster-spread.sh`
-
-### The Scenario
-When peering with multiple remote clusters (`cluster-remote` and `cluster-alpha`), an operator configured with multiple target clusters (`--target-cluster-ids=cluster-remote,cluster-alpha`) generates a `NamespaceOffloading` policy with a `clusterSelector` admitting both clusters. 
-
-This test proves that a single policy genuinely enables multi-cluster offloading for all allowed targets and allows multi-replica workloads to spread dynamically across all peered virtual nodes without hardcoding hostnames on individual pods.
-
-### What the Script Does
-1. Launches the local operator configured with `--target-cluster-ids="cluster-remote,cluster-alpha"`.
-2. Creates a single namespace (`test-cluster-spread`).
-3. Deploys a workload with 4 replicas configured with:
-   * Generic virtual node selector: `nodeSelector: {"liqo.io/type": "virtual-node"}`.
-   * Liqo taint toleration: `tolerations: [{key: "virtual-node.liqo.io/not-allowed", operator: "Exists"}]`.
-   * Topology spread constraint: `topologySpreadConstraints` on `kubernetes.io/hostname` to distribute replicas evenly.
-4. Verifies that the Trap controller creates `NamespaceOffloading` covering both clusters, recovers the pods from `OffloadingBackOff`, and achieves `Running` status on both `cluster-remote` and `cluster-alpha`.
-5. Deletes the workload and verifies that the Cleanup controller revokes the offloading policy when the namespace becomes idle.
-
-### How to Run
-```bash
-./scripts/8-test-multi-cluster-spread.sh
-```
-
-### Verified Execution Output
 ```text
 === Multi-Cluster Distribution Analysis ===
 NAME                                READY   STATUS    RESTARTS   AGE   IP           NODE             NOMINATED NODE   READINESS GATES
@@ -111,13 +75,4 @@ Pods on cluster-alpha:  2
 Deleting deployment to test automated policy revocation when namespace is idle...
 Waiting for cleanup countdown and policy deletion (up to 35s)...
 [SUCCESS] NamespaceOffloading policy was successfully cleaned up after workload ended!
-
-=== Test 8 Completed Successfully ===
 ```
-
-### What it Proves & Difference with Test 7
-* **Test 7 vs. Test 8 Distinction:**
-  * In **Test 7**, two namespaces each contain a pod explicitly pinned via `nodeSelector: {"kubernetes.io/hostname": "<node>"}`. It demonstrates multi-namespace concurrency and isolation without cross-contamination.
-  * In **Test 8**, a single namespace runs a multi-replica deployment without hardcoded node names (`nodeSelector: {"liqo.io/type": "virtual-node"}`). It confirms that a single `NamespaceOffloading` policy created with `--target-cluster-ids=cluster-remote,cluster-alpha` genuinely allows the native Kubernetes scheduler (`topologySpreadConstraints`) to distribute workloads across all peered Liqo remote clusters.
-* **Automated Cleanup:** It additionally confirms that once all distributed pods are deleted, the Cleanup controller detects zero active remote workloads across all peered clusters and safely tears down the policy.
-

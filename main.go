@@ -8,12 +8,23 @@ import (
 
 	"liqo-dynamic-offloader/controllers"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
+
+var scheme = runtime.NewScheme()
+
+func init() {
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(offloadingv1beta1.AddToScheme(scheme))
+}
 
 func main() {
 	var targetClusterIDs string
@@ -66,6 +77,7 @@ func main() {
 	// Enable Leader Election so only one replica mutates cluster state while
 	// standby replicas remain available for failover.
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+		Scheme:                  scheme,
 		LeaderElection:          true,
 		LeaderElectionID:        "liqo-auto-healing-lock",
 		LeaderElectionNamespace: leaderElectionNamespace,
@@ -103,7 +115,7 @@ func main() {
 			BlacklistLabels:      parseLabels(trapBlacklist),
 			BackoffDuration:      trapBackoff,
 			MaxForceSyncAttempts: trapMaxForceSync,
-			Recorder:             mgr.GetEventRecorderFor("liqo-trap"),
+			Recorder:             mgr.GetEventRecorder("liqo-trap"),
 			DryRun:               dryRun,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "LiqoTrap")
@@ -122,7 +134,7 @@ func main() {
 			ExcludedNamespaces: excludedNsList,
 			WhitelistLabels:    parseLabels(cleanupWhitelist),
 			BlacklistLabels:    parseLabels(cleanupBlacklist),
-			Recorder:           mgr.GetEventRecorderFor("liqo-cleanup"),
+			Recorder:           mgr.GetEventRecorder("liqo-cleanup"),
 			CleanupDelay:       cleanupDelay,
 			DryRun:             dryRun,
 		}).SetupWithManager(mgr); err != nil {

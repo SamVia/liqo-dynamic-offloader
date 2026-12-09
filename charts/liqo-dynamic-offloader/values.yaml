@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/samvia/liqo-dynamic-offloader
   pullPolicy: IfNotPresent
-  tag: "0.1.0"
+  tag: "0.2.0"
 
 imagePullSecrets: []
 
@@ -61,7 +61,7 @@ metrics:
   enabled: false
   proxy:
     image:
-      repository: gcr.io/kubebuilder/kube-rbac-proxy
+      repository: quay.io/brancz/kube-rbac-proxy
       tag: v0.16.0
       pullPolicy: IfNotPresent
     resources:

@@ -8,24 +8,18 @@ import (
 	"math/rand"
 	"strings"
 
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const trapDeploymentName = "e2e-trap"
-
-var offloadingGVK = schema.GroupVersionKind{
-	Group:   "offloading.liqo.io",
-	Version: "v1beta1",
-	Kind:    "NamespaceOffloading",
-}
 
 // uniqueName appends a random suffix so reruns are independent of leftovers.
 func uniqueName(prefix string) string {
@@ -67,7 +61,7 @@ func createTrapDeployment(ns string) {
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					Containers:   []corev1.Container{{Name: "pause", Image: "registry.k8s.io/pause:3.9"}},
-					NodeSelector: map[string]string{"kubernetes.io/hostname": cfg.remoteCluster},
+					NodeSelector: map[string]string{corev1.LabelHostname: cfg.remoteCluster},
 					Tolerations:  []corev1.Toleration{{Key: "virtual-node.liqo.io/not-allowed", Operator: corev1.TolerationOpExists}},
 				},
 			},
@@ -81,10 +75,9 @@ func deleteTrapDeployment(ns string) error {
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: trapDeploymentName, Namespace: ns}})
 }
 
-func getPolicy(ns string) (*unstructured.Unstructured, error) {
-	policy := &unstructured.Unstructured{}
-	policy.SetGroupVersionKind(offloadingGVK)
-	err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "offloading", Namespace: ns}, policy)
+func getPolicy(ns string) (*offloadingv1beta1.NamespaceOffloading, error) {
+	policy := &offloadingv1beta1.NamespaceOffloading{}
+	err := k8sClient.Get(context.Background(), client.ObjectKey{Name: consts.DefaultNamespaceOffloadingName, Namespace: ns}, policy)
 	return policy, err
 }
 
@@ -146,14 +139,11 @@ func isNodeReady(node *corev1.Node) bool {
 	return false
 }
 
-func clusterSelectorValues(policy *unstructured.Unstructured) []string {
-	terms, _, _ := unstructured.NestedSlice(policy.Object, "spec", "clusterSelector", "nodeSelectorTerms")
+func clusterSelectorValues(policy *offloadingv1beta1.NamespaceOffloading) []string {
 	var values []string
-	for _, term := range terms {
-		exprs, _, _ := unstructured.NestedSlice(term.(map[string]interface{}), "matchExpressions")
-		for _, expr := range exprs {
-			v, _, _ := unstructured.NestedStringSlice(expr.(map[string]interface{}), "values")
-			values = append(values, v...)
+	for _, term := range policy.Spec.ClusterSelector.NodeSelectorTerms {
+		for _, expr := range term.MatchExpressions {
+			values = append(values, expr.Values...)
 		}
 	}
 	return values
@@ -192,7 +182,7 @@ func dumpNamespace(ns string) {
 		}
 	}
 	if policy, err := getPolicy(ns); err == nil {
-		fmt.Fprintf(GinkgoWriter, "[%s] policy annotations=%v spec=%v\n", ns, policy.GetAnnotations(), policy.Object["spec"])
+		fmt.Fprintf(GinkgoWriter, "[%s] policy annotations=%v spec=%+v\n", ns, policy.GetAnnotations(), policy.Spec)
 	}
 	if logs, err := operatorLogs(); err == nil {
 		lines := strings.Split(strings.TrimSpace(logs), "\n")

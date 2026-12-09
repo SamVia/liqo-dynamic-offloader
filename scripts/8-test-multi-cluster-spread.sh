@@ -149,6 +149,7 @@ if [ "$POLICY_DELETED" = "true" ]; then
   echo -e "[\033[1;32mSUCCESS\033[0m] NamespaceOffloading policy was successfully cleaned up after workload ended!"
 else
   echo -e "[\033[1;31mFAIL\033[0m] Policy still exists in namespace '$NAMESPACE' after cleanup delay."
+  exit 1
 fi
 
 echo -e "\n\033[1;32m=== Test 8 Completed Successfully ===\033[0m"

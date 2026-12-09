@@ -3,6 +3,7 @@ package controllers
 import (
 	"testing"
 
+	"github.com/liqotech/liqo/pkg/consts"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -65,7 +66,8 @@ func TestIsLiqoRemoteNode(t *testing.T) {
 		node corev1.Node
 		want bool
 	}{
-		{"Has remote label", corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"liqo.io/remote-cluster-id": "cluster-a"}}}, true},
+		{"Has remote label", corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consts.RemoteClusterID: "cluster-a"}}}, true},
+		{"Has virtual-node type label", corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consts.TypeLabel: consts.TypeNode}}}, true},
 		{"Has virtual prefix", corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "virtual-node-1"}}, true},
 		{"Standard node", corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "ip-10-0-0-1"}}, false},
 	}
