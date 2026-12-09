@@ -2,6 +2,20 @@ apiVersion: v1
 entries:
   liqo-dynamic-offloader:
   - apiVersion: v2
+    appVersion: 0.2.0
+    created: "2026-12-09T11:24:49.594008104Z"
+    description: Event-driven Kubernetes operator for automatic recovery of Liqo offloading.
+    digest: 0594110bf0b883273d0389d053a2532ecb8d2b5a26c459ef9d31676cd10cdb2c
+    keywords:
+    - kubernetes
+    - liqo
+    - operator
+    name: liqo-dynamic-offloader
+    type: application
+    urls:
+    - https://github.com/SamVia/liqo-dynamic-offloader/releases/download/liqo-dynamic-offloader-0.2.0/liqo-dynamic-offloader-0.2.0.tgz
+    version: 0.2.0
+  - apiVersion: v2
     appVersion: 0.1.0
     created: "2026-10-09T14:20:50.676304958Z"
     description: Event-driven Kubernetes operator for automatic recovery of Liqo offloading.
@@ -29,4 +43,4 @@ entries:
     urls:
     - https://github.com/SamVia/liqo-dynamic-offloader/releases/download/liqo-dynamic-offloader-0.1.1/liqo-dynamic-offloader-0.1.1.tgz
     version: 0.1.1
-generated: "2026-10-09T14:20:50.67631921Z"
+generated: "2026-12-09T11:24:49.594019681Z"
