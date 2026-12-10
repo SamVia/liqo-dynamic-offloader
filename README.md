@@ -238,6 +238,7 @@ Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.2.0`)
 ```text
 .
 ├── Dockerfile
+├── LICENSE
 ├── Makefile
 ├── README.md
 ├── go.mod
@@ -288,3 +289,7 @@ Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.2.0`)
 * The Cleanup Controller never deletes an offloading policy while remote pods are active or terminating, or before `--cleanup-delay` expires.
 * Transient API errors return to `controller-runtime`'s rate-limited workqueue for retry.
 * Required RBAC permissions are limited to reading/watching `Nodes`, `Namespaces`, and `Pods` (patching `Namespace` cooldown annotations and `Pod` `force-sync` annotations), managing `NamespaceOffloading` resources, emitting `Events`, and managing leader-election `Leases`.
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE), the same license as [Liqo](https://github.com/liqotech/liqo).
