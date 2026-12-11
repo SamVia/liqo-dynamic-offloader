@@ -666,6 +666,12 @@ func TestLiqoTrapReconciler_ClusterSelectorSpec(t *testing.T) {
 		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "targeted"}, policy); err != nil {
 			t.Fatalf("Expected NamespaceOffloading to exist: %v", err)
 		}
+		if policy.GetLabels()[autoCreatedLabel] != autoCreatedLabelValue {
+			t.Errorf("Expected label %s=%s on the created policy, got labels %v", autoCreatedLabel, autoCreatedLabelValue, policy.GetLabels())
+		}
+		if policy.GetLabels()[managedByLabel] != managedByLabelValue {
+			t.Errorf("Expected label %s=%s on the created policy, got labels %v", managedByLabel, managedByLabelValue, policy.GetLabels())
+		}
 		if policy.Spec.NamespaceMappingStrategy != offloadingv1beta1.DefaultNameMappingStrategyType {
 			t.Errorf("NamespaceMappingStrategy = %q; want %q", policy.Spec.NamespaceMappingStrategy, offloadingv1beta1.DefaultNameMappingStrategyType)
 		}

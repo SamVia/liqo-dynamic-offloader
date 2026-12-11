@@ -85,6 +85,7 @@ spec:
         - "--trap-backoff={{ .Values.config.trapBackoff }}"
         - "--trap-max-force-sync={{ .Values.config.trapMaxForceSync }}"
         - "--cleanup-delay={{ .Values.config.cleanupDelay }}"
+        - "--cleanup-auto-created-only={{ .Values.config.cleanupAutoCreatedOnly }}"
         - "--enable-trap={{ .Values.config.enableTrap }}"
         - "--enable-cleanup={{ .Values.config.enableCleanup }}"
         {{- if .Values.config.dryRun }}

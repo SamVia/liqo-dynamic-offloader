@@ -59,6 +59,19 @@ const lastRemediationAnnotation = "dynamic-offloader.liqo.io/last-remediation"
 const forceSyncAnnotation = "dynamic-offloader.liqo.io/force-sync"
 const forceSyncAttemptsAnnotation = "dynamic-offloader.liqo.io/force-sync-attempts"
 
+// autoCreatedLabel marks the NamespaceOffloading policies created by the Trap
+// controller, so the Cleanup controller can tell them apart from policies
+// created by hand (e.g. with liqoctl offload namespace).
+// managedByLabel is the standard Kubernetes label naming the tool that manages
+// the object: it is informational only, the Cleanup controller relies on
+// autoCreatedLabel.
+const (
+	autoCreatedLabel      = "dynamic-offloader.liqo.io/auto-created"
+	autoCreatedLabelValue = "true"
+	managedByLabel        = "app.kubernetes.io/managed-by"
+	managedByLabelValue   = "liqo-dynamic-offloader"
+)
+
 // maxForceSyncDelay caps the exponential spacing between force-sync attempts.
 const maxForceSyncDelay = 5 * time.Minute
 
@@ -151,6 +164,10 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      consts.DefaultNamespaceOffloadingName,
 				Namespace: namespaceName,
+				Labels: map[string]string{
+					autoCreatedLabel: autoCreatedLabelValue,
+					managedByLabel:   managedByLabelValue,
+				},
 			},
 			Spec: offloadingv1beta1.NamespaceOffloadingSpec{
 				NamespaceMappingStrategy: offloadingv1beta1.DefaultNameMappingStrategyType,
