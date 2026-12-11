@@ -41,6 +41,9 @@ config:
   # Force-sync attempts per trapped pod before giving up (0 = unlimited).
   trapMaxForceSync: 5
   cleanupDelay: "10s"
+  # Clean up only the policies created by the Trap controller. Set to false to
+  # also clean up policies created by hand (e.g. with liqoctl offload namespace).
+  cleanupAutoCreatedOnly: true
   enableTrap: true
   enableCleanup: true
   dryRun: false

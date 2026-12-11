@@ -40,7 +40,7 @@ The **Trap Controller** watches `Pod` creations and updates. A pod is considered
 
 Excluded namespaces and terminating pods are skipped immediately. For eligible namespaces, the controller:
 
-* Creates `NamespaceOffloading/offloading` in the pod's namespace with `namespaceMappingStrategy: DefaultName` and `podOffloadingStrategy: LocalAndRemote`.
+* Creates `NamespaceOffloading/offloading` in the pod's namespace with `namespaceMappingStrategy: DefaultName` and `podOffloadingStrategy: LocalAndRemote`, labeled `dynamic-offloader.liqo.io/auto-created=true` so the Cleanup Controller can tell it apart from policies created by hand, and with the standard `app.kubernetes.io/managed-by=liqo-dynamic-offloader` label.
 * Restricts `clusterSelector` via `liqo.io/remote-cluster-id` when `--target-cluster-ids` is set; otherwise delegates cluster selection to Liqo.
 * Requeues after `--trap-backoff` so Liqo's admission and namespace mapping controllers can provision the remote namespace.
 * Re-reads the pod after the wait and patches `dynamic-offloader.liqo.io/force-sync` only if it is still in `OffloadingBackOff` (if Liqo already reflected the pod during the backoff, nothing is mutated).
@@ -49,7 +49,9 @@ Force-sync retries on the same pod back off exponentially (`--trap-backoff`, dou
 
 ### Cleanup Controller
 
-The **Cleanup Controller** watches pod events that affect remote workload counts: creation, deletion, phase transitions, node assignment, and `DeletionTimestamp` updates.
+The **Cleanup Controller** watches pod events that affect remote workload counts: creation, deletion, phase transitions, node assignment, and `DeletionTimestamp` updates. It also watches the creation of `NamespaceOffloading` policies: at startup every existing policy is evaluated, so a namespace left without pods while the operator was down, or whose countdown was interrupted by a restart or a leader failover, is still cleaned up.
+
+By default (`--cleanup-auto-created-only=true`) only the policies created by the Trap Controller, labeled `dynamic-offloader.liqo.io/auto-created=true`, are cleaned up. Policies created by hand, for example with `liqoctl offload namespace`, are left untouched.
 
 In each namespace with `NamespaceOffloading/offloading`, a pod counts as active if it:
 
@@ -78,6 +80,7 @@ The operator is configured through command-line flags (mapped under `config.*` i
 | `--trap-backoff` | Wait duration before rechecking a trapped pod. | `2s` |
 | `--trap-max-force-sync` | Force-sync attempts per trapped pod before giving up. `0` means unlimited. | `5` |
 | `--cleanup-delay` | Countdown before deleting an empty offloading policy. `0` disables automatic cleanup. | `10s` |
+| `--cleanup-auto-created-only` | Cleans up only the policies created by the Trap Controller (`dynamic-offloader.liqo.io/auto-created=true`). `false` also cleans up policies created by hand. | `true` |
 | `--enable-trap` | Enables the LiqoTrap controller (auto-offloading of trapped pods). | `true` |
 | `--enable-cleanup` | Enables the LiqoCleanup controller (auto-removal of empty offloading policies). | `true` |
 | `--metrics-bind-address` | Address the Prometheus metrics endpoint binds to. Use `0` to disable. | `:8080` |
@@ -286,7 +289,7 @@ Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.2.0`)
 
 * System namespaces matching `--excluded-namespaces` (`kube-*,*-system` by default) are skipped before making API mutations.
 * The Trap Controller avoids hot-loops by ignoring terminating pods, respecting per-pod exponential backoff up to `--trap-max-force-sync`, and skipping mutation if Liqo already recovered the pod during `--trap-backoff`.
-* The Cleanup Controller never deletes an offloading policy while remote pods are active or terminating, or before `--cleanup-delay` expires.
+* The Cleanup Controller never deletes an offloading policy while remote pods are active or terminating, or before `--cleanup-delay` expires. By default it never deletes policies it did not create (`--cleanup-auto-created-only`).
 * Transient API errors return to `controller-runtime`'s rate-limited workqueue for retry.
 * Required RBAC permissions are limited to reading/watching `Nodes`, `Namespaces`, and `Pods` (patching `Namespace` cooldown annotations and `Pod` `force-sync` annotations), managing `NamespaceOffloading` resources, emitting `Events`, and managing leader-election `Leases`.
 

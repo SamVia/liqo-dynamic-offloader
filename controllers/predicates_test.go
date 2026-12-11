@@ -48,6 +48,27 @@ func TestLiqoTrapPredicate(t *testing.T) {
 	}
 }
 
+// TestLiqoCleanupPolicyPredicate verifies that only the creation of a
+// NamespaceOffloading policy (including the synthetic Create events emitted
+// for existing policies at startup) triggers cleanup evaluation.
+func TestLiqoCleanupPolicyPredicate(t *testing.T) {
+	pred := LiqoCleanupPolicyPredicate()
+
+	if !pred.Create(event.CreateEvent{}) {
+		t.Errorf("Expected Create events to be processed")
+	}
+	// The controller patches empty-since itself: an update must not loop.
+	if pred.Update(event.UpdateEvent{}) {
+		t.Errorf("Expected Update events to be ignored")
+	}
+	if pred.Delete(event.DeleteEvent{}) {
+		t.Errorf("Expected Delete events to be ignored")
+	}
+	if pred.Generic(event.GenericEvent{}) {
+		t.Errorf("Expected Generic events to be ignored")
+	}
+}
+
 // TestLiqoCleanupPredicate verifies that cleanup reacts to pod lifecycle
 // changes affecting remote workload accounting, but ignores metadata noise.
 func TestLiqoCleanupPredicate(t *testing.T) {
