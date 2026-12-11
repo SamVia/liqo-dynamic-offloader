@@ -13,8 +13,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -52,7 +54,11 @@ type LiqoCleanupReconciler struct {
 	BlacklistLabels    map[string]string
 	Recorder           events.EventRecorder
 	CleanupDelay       time.Duration
-	DryRun             bool
+	// AutoCreatedOnly restricts cleanup to the policies created by the Trap
+	// controller (labeled with autoCreatedLabel). When false, any policy in an
+	// allowed namespace is cleaned up, including the ones created by hand.
+	AutoCreatedOnly bool
+	DryRun          bool
 }
 
 const emptySinceAnnotation = "dynamic-offloader.liqo.io/empty-since"
@@ -72,7 +78,8 @@ const emptySinceAnnotation = "dynamic-offloader.liqo.io/empty-since"
 // rather than an in-memory timer.
 func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	// Requests come from pod events, so they always carry the pod's namespace.
+	// Requests come from pod events or from NamespaceOffloading events: both
+	// carry the namespace, which is the only part of the request used here.
 	namespace := req.Namespace
 
 	// Fail fast: validate namespace name patterns BEFORE any API server Get
@@ -94,6 +101,12 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.Get(ctx, client.ObjectKey{Name: consts.DefaultNamespaceOffloadingName, Namespace: namespace}, offloadCR); err != nil {
 		// Cleanup is already complete when the policy no longer exists.
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	if r.AutoCreatedOnly && offloadCR.GetLabels()[autoCreatedLabel] != autoCreatedLabelValue {
+		// Policies created by hand belong to the user: leave them alone.
+		logger.V(1).Info("NamespaceOffloading not created by the Trap controller. Skipping cleanup.", "namespace", namespace)
+		return ctrl.Result{}, nil
 	}
 
 	var podList corev1.PodList
@@ -362,8 +375,24 @@ func LiqoCleanupPredicate() predicate.Predicate {
 	}
 }
 
-// SetupWithManager registers the cleanup reconciler for pod events and applies
-// the predicate before requests enter the controller work queue.
+// LiqoCleanupPolicyPredicate lets through only the creation of
+// NamespaceOffloading policies. At startup the cache emits a Create event for
+// every existing policy, so namespaces without pods are evaluated too: without
+// it, a policy left with no pods while the operator was down, or whose
+// empty-since countdown was interrupted by a restart, would never be deleted.
+// Updates are ignored because the controller itself patches the empty-since
+// annotation, and deletions need no cleanup.
+func LiqoCleanupPolicyPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(e event.CreateEvent) bool { return true },
+		UpdateFunc:  func(e event.UpdateEvent) bool { return false },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return false },
+		GenericFunc: func(e event.GenericEvent) bool { return false },
+	}
+}
+
+// SetupWithManager registers the cleanup reconciler for pod events and for the
+// creation of NamespaceOffloading policies, each with its own predicate.
 func (r *LiqoCleanupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, "metadata.namespace", func(rawObj client.Object) []string {
 		pod, ok := rawObj.(*corev1.Pod)
@@ -377,7 +406,8 @@ func (r *LiqoCleanupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("liqo-cleanup").
-		For(&corev1.Pod{}).
-		WithEventFilter(LiqoCleanupPredicate()).
+		For(&corev1.Pod{}, builder.WithPredicates(LiqoCleanupPredicate())).
+		Watches(&offloadingv1beta1.NamespaceOffloading{}, &handler.EnqueueRequestForObject{},
+			builder.WithPredicates(LiqoCleanupPolicyPredicate())).
 		Complete(r)
 }

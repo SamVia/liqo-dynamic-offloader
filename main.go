@@ -37,6 +37,7 @@ func main() {
 	var trapBackoff time.Duration
 	var trapMaxForceSync int
 	var cleanupDelay time.Duration
+	var cleanupAutoCreatedOnly bool
 	var dryRun bool
 	var enableTrap bool
 	var enableCleanup bool
@@ -57,6 +58,7 @@ func main() {
 	flag.DurationVar(&trapBackoff, "trap-backoff", 2*time.Second, "Wait duration before verifying stuck pod.")
 	flag.IntVar(&trapMaxForceSync, "trap-max-force-sync", 5, "Maximum force-sync attempts per trapped pod before giving up. 0 means unlimited.")
 	flag.DurationVar(&cleanupDelay, "cleanup-delay", 10*time.Second, "Delay before cleaning up an empty offloading policy. Set to 0 to disable.")
+	flag.BoolVar(&cleanupAutoCreatedOnly, "cleanup-auto-created-only", true, "Clean up only the offloading policies created by the Trap controller. Set to false to also clean up policies created by hand.")
 	flag.BoolVar(&dryRun, "dry-run", false, "Enable dry-run mode to log actions without modifying cluster state.")
 	flag.BoolVar(&enableTrap, "enable-trap", true, "Enable the LiqoTrap controller (auto-offloading of stuck pods).")
 	flag.BoolVar(&enableCleanup, "enable-cleanup", true, "Enable the LiqoCleanup controller (auto-removal of idle offloading policies).")
@@ -136,6 +138,7 @@ func main() {
 			BlacklistLabels:    parseLabels(cleanupBlacklist),
 			Recorder:           mgr.GetEventRecorder("liqo-cleanup"),
 			CleanupDelay:       cleanupDelay,
+			AutoCreatedOnly:    cleanupAutoCreatedOnly,
 			DryRun:             dryRun,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "LiqoCleanup")
@@ -161,6 +164,7 @@ func main() {
 		"TrapBackoff", trapBackoff,
 		"TrapMaxForceSync", trapMaxForceSync,
 		"CleanupDelay", cleanupDelay,
+		"CleanupAutoCreatedOnly", cleanupAutoCreatedOnly,
 		"MetricsAddr", metricsAddr,
 		"DryRun", dryRun)
 

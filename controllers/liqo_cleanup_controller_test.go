@@ -318,3 +318,130 @@ func TestLiqoCleanupReconciler_InvalidEmptySince(t *testing.T) {
 		t.Error("Expected an InvalidEmptySince warning event, got none")
 	}
 }
+
+// createAutoCreatedCleanupOffloadingCR mocks a policy created by the Trap controller.
+func createAutoCreatedCleanupOffloadingCR(namespace string, emptySince string) *offloadingv1beta1.NamespaceOffloading {
+	cr := createCleanupOffloadingCR(namespace, emptySince)
+	cr.Labels = map[string]string{autoCreatedLabel: autoCreatedLabelValue}
+	return cr
+}
+
+// newCleanupTestClient builds a fake client with the pod namespace index used
+// by the cleanup reconciler.
+func newCleanupTestClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	return fake.NewClientBuilder().
+		WithScheme(newCleanupTestScheme(t)).
+		WithObjects(objs...).
+		WithIndex(&corev1.Pod{}, "metadata.namespace", func(obj client.Object) []string {
+			return []string{obj.GetNamespace()}
+		}).
+		Build()
+}
+
+// TestLiqoCleanupReconciler_AutoCreatedOnly verifies that, with AutoCreatedOnly, only
+// the policies created by the Trap controller are cleaned up, while policies
+// created by hand are left untouched.
+func TestLiqoCleanupReconciler_AutoCreatedOnly(t *testing.T) {
+	ctx := context.TODO()
+	expired := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+
+	tests := []struct {
+		name            string
+		policy          *offloadingv1beta1.NamespaceOffloading
+		autoCreatedOnly bool
+		wantDeleted     bool
+	}{
+		{name: "Auto-created policy is deleted", policy: createAutoCreatedCleanupOffloadingCR("demo", expired), autoCreatedOnly: true, wantDeleted: true},
+		{name: "Manual policy is kept", policy: createCleanupOffloadingCR("demo", expired), autoCreatedOnly: true, wantDeleted: false},
+		{name: "Manual policy is deleted when AutoCreatedOnly is false", policy: createCleanupOffloadingCR("demo", expired), autoCreatedOnly: false, wantDeleted: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), tt.policy)
+			reconciler := &LiqoCleanupReconciler{
+				Client:          fakeClient,
+				CleanupDelay:    10 * time.Minute,
+				AutoCreatedOnly: tt.autoCreatedOnly,
+			}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo"}}
+			if _, err := reconciler.Reconcile(ctx, req); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+
+			checkCR := &offloadingv1beta1.NamespaceOffloading{}
+			err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, checkCR)
+			if tt.wantDeleted && err == nil {
+				t.Errorf("Expected the policy to be deleted")
+			}
+			if !tt.wantDeleted {
+				if err != nil {
+					t.Fatalf("Expected the policy to be kept, got: %v", err)
+				}
+				if checkCR.GetAnnotations()[emptySinceAnnotation] != expired {
+					t.Errorf("A skipped policy must not be modified, empty-since = %q", checkCR.GetAnnotations()[emptySinceAnnotation])
+				}
+			}
+		})
+	}
+}
+
+// TestLiqoCleanupReconciler_PolicyEventWithoutPods covers the restart cases:
+// a request coming from a NamespaceOffloading event in a namespace with no
+// pods at all, which no pod event would ever trigger.
+func TestLiqoCleanupReconciler_PolicyEventWithoutPods(t *testing.T) {
+	ctx := context.TODO()
+	const delay = 10 * time.Minute
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo", Name: consts.DefaultNamespaceOffloadingName}}
+
+	t.Run("No empty-since starts the countdown", func(t *testing.T) {
+		fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", ""))
+		reconciler := &LiqoCleanupReconciler{Client: fakeClient, CleanupDelay: delay, AutoCreatedOnly: true}
+
+		result, err := reconciler.Reconcile(ctx, req)
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		if result.RequeueAfter != delay {
+			t.Errorf("RequeueAfter = %v; want %v", result.RequeueAfter, delay)
+		}
+		checkCR := &offloadingv1beta1.NamespaceOffloading{}
+		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, checkCR); err != nil {
+			t.Fatalf("Expected the policy to exist: %v", err)
+		}
+		if checkCR.GetAnnotations()[emptySinceAnnotation] == "" {
+			t.Errorf("Expected empty-since annotation to be set")
+		}
+	})
+
+	t.Run("Countdown expired during downtime deletes the policy", func(t *testing.T) {
+		expired := time.Now().Add(-2 * delay).UTC().Format(time.RFC3339)
+		fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", expired))
+		reconciler := &LiqoCleanupReconciler{Client: fakeClient, CleanupDelay: delay, AutoCreatedOnly: true}
+
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		checkCR := &offloadingv1beta1.NamespaceOffloading{}
+		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, checkCR); err == nil {
+			t.Errorf("Expected the policy to be deleted")
+		}
+	})
+
+	t.Run("Countdown still running resumes with the remaining time", func(t *testing.T) {
+		started := time.Now().Add(-4 * time.Minute).UTC().Format(time.RFC3339)
+		fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", started))
+		reconciler := &LiqoCleanupReconciler{Client: fakeClient, CleanupDelay: delay, AutoCreatedOnly: true}
+
+		result, err := reconciler.Reconcile(ctx, req)
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		// About 6 minutes are left: the countdown must not restart from zero.
+		if result.RequeueAfter <= 5*time.Minute || result.RequeueAfter > 6*time.Minute {
+			t.Errorf("RequeueAfter = %v; want the remaining ~6m", result.RequeueAfter)
+		}
+	})
+}
