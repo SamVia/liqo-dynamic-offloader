@@ -388,6 +388,59 @@ func TestLiqoCleanupReconciler_AutoCreatedOnly(t *testing.T) {
 	}
 }
 
+// TestLiqoCleanupReconciler_DaemonSetPods verifies that remote pods controlled
+// by a DaemonSet do not keep a policy alive, while any other remote pod does.
+func TestLiqoCleanupReconciler_DaemonSetPods(t *testing.T) {
+	ctx := context.TODO()
+	isController := true
+	expired := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+
+	remotePod := func(name, ownerKind string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "demo", OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: ownerKind, Name: "owner", UID: "owner-uid", Controller: &isController,
+			}}},
+			Spec:   corev1.PodSpec{NodeName: "cluster-remote"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		}
+	}
+
+	tests := []struct {
+		name        string
+		pods        []client.Object
+		wantDeleted bool
+	}{
+		{name: "Only a DaemonSet pod is left", pods: []client.Object{remotePod("ds", "DaemonSet")}, wantDeleted: true},
+		{name: "A Deployment pod is still running", pods: []client.Object{remotePod("ds", "DaemonSet"), remotePod("app", "ReplicaSet")}, wantDeleted: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs := append([]client.Object{createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", expired)}, tt.pods...)
+			fakeClient := newCleanupTestClient(t, objs...)
+			reconciler := &LiqoCleanupReconciler{
+				Client:          fakeClient,
+				TargetClusters:  []string{"cluster-remote"},
+				CleanupDelay:    10 * time.Minute,
+				AutoCreatedOnly: true,
+			}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo"}}
+			if _, err := reconciler.Reconcile(ctx, req); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+
+			err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, &offloadingv1beta1.NamespaceOffloading{})
+			if client.IgnoreNotFound(err) != nil {
+				t.Fatalf("Failed to read the policy: %v", err)
+			}
+			if gotDeleted := err != nil; gotDeleted != tt.wantDeleted {
+				t.Errorf("Policy deleted = %v; want %v", gotDeleted, tt.wantDeleted)
+			}
+		})
+	}
+}
+
 // TestLiqoCleanupReconciler_PolicyEventWithoutPods covers the restart cases:
 // a request coming from a NamespaceOffloading event in a namespace with no
 // pods at all, which no pod event would ever trigger.

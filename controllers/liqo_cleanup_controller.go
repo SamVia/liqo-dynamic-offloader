@@ -122,6 +122,13 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// NamespaceOffloading policy to complete scheduling.
 	activeOffloadedPods := 0
 	for _, pod := range podList.Items {
+		if isDaemonSetPod(&pod) {
+			// The Trap controller never enables offloading for DaemonSet pods,
+			// so they must not keep a policy alive either: they stay on the
+			// virtual node and the count would never reach zero.
+			continue
+		}
+
 		explicitTarget := r.podTargetsAllowedCluster(ctx, &pod)
 		scheduledRemote := r.isLiqoRemotePod(ctx, &pod)
 

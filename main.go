@@ -46,7 +46,7 @@ func main() {
 
 	flag.StringVar(&targetClusterIDs, "target-cluster-ids", "", "Comma-separated list of Target Cluster IDs. Empty delegates to Liqo.")
 	flag.StringVar(&allowedNamespaces, "allowed-namespaces", "", "Comma-separated list of namespace glob patterns to ALLOW (e.g. tenant-*). Empty allows all non-excluded namespaces.")
-	flag.StringVar(&excludedNamespaces, "excluded-namespaces", "kube-*,*-system", "Comma-separated list of namespaces to exclude (supports glob expressions like *-system).")
+	flag.StringVar(&excludedNamespaces, "excluded-namespaces", "kube-*,*-system,openshift-*", "Comma-separated list of namespaces to exclude (supports glob expressions like *-system).")
 
 	// Trap and Cleanup use independent labels so remediation and policy
 	// cleanup can be enabled for different namespace populations.

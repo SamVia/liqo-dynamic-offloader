@@ -38,7 +38,7 @@ flowchart LR
 
 The **Trap Controller** watches `Pod` creations and updates. A pod is considered trapped when `OffloadingBackOff` appears in `status.reason`, a container's waiting state, or an init container's waiting state.
 
-Excluded namespaces and terminating pods are skipped immediately. For eligible namespaces, the controller:
+Excluded namespaces, terminating pods, and pods controlled by a `DaemonSet` are skipped immediately: a DaemonSet reaches the virtual node only because it runs on every node, so its pods must not enable offloading for the whole namespace. For eligible namespaces, the controller:
 
 * Creates `NamespaceOffloading/offloading` in the pod's namespace with `namespaceMappingStrategy: DefaultName` and `podOffloadingStrategy: LocalAndRemote`, labeled `dynamic-offloader.liqo.io/auto-created=true` so the Cleanup Controller can tell it apart from policies created by hand, and with the standard `app.kubernetes.io/managed-by=liqo-dynamic-offloader` label.
 * Restricts `clusterSelector` via `liqo.io/remote-cluster-id` when `--target-cluster-ids` is set; otherwise delegates cluster selection to Liqo.
@@ -60,6 +60,8 @@ In each namespace with `NamespaceOffloading/offloading`, a pod counts as active 
 * Is `Pending` while destined for a remote virtual node, or
 * Is terminating (`DeletionTimestamp` set), keeping offloading active throughout graceful shutdown.
 
+Pods controlled by a `DaemonSet` are not counted, so they never keep a policy alive on their own.
+
 When the active count reaches zero, the controller records `dynamic-offloader.liqo.io/empty-since` on the policy and requeues after `--cleanup-delay`. Any new remote pod clears the timestamp. Once the full delay elapses with zero remote pods, the controller deletes the policy and emits a `SuccessfulCleanup` event.
 
 ## Features
@@ -72,7 +74,7 @@ The operator is configured through command-line flags (mapped under `config.*` i
 | --- | --- | --- |
 | `--target-cluster-ids` | Comma-separated Liqo cluster IDs. Empty delegates selection to Liqo. | *(empty)* |
 | `--allowed-namespaces` | Comma-separated namespace glob patterns to allow (e.g. `tenant-*`). Empty allows all. | *(empty)* |
-| `--excluded-namespaces` | Comma-separated namespaces to ignore. Supports glob patterns such as `kube-*,*-system`. | `kube-*,*-system` |
+| `--excluded-namespaces` | Comma-separated namespaces to ignore. Supports glob patterns such as `tenant-*`. Setting it replaces the default list. | `kube-*,*-system,openshift-*` |
 | `--trap-whitelist-labels` | Namespace `key=value` labels required to enable Trap remediation. | *(empty)* |
 | `--trap-blacklist-labels` | Namespace `key=value` labels that disable Trap remediation. | *(empty)* |
 | `--cleanup-whitelist-labels` | Namespace `key=value` labels required to enable Cleanup. | *(empty)* |
@@ -287,9 +289,9 @@ Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.2.0`)
 
 ## Security and Operational Notes
 
-* System namespaces matching `--excluded-namespaces` (`kube-*,*-system` by default) are skipped before making API mutations.
+* System namespaces matching `--excluded-namespaces` (`kube-*,*-system,openshift-*` by default) are skipped before making API mutations.
 * The Trap Controller avoids hot-loops by ignoring terminating pods, respecting per-pod exponential backoff up to `--trap-max-force-sync`, and skipping mutation if Liqo already recovered the pod during `--trap-backoff`.
-* The Cleanup Controller never deletes an offloading policy while remote pods are active or terminating, or before `--cleanup-delay` expires. By default it never deletes policies it did not create (`--cleanup-auto-created-only`).
+* The Cleanup Controller never deletes an offloading policy while remote pods (other than `DaemonSet` pods) are active or terminating, or before `--cleanup-delay` expires. By default it never deletes policies it did not create (`--cleanup-auto-created-only`).
 * Transient API errors return to `controller-runtime`'s rate-limited workqueue for retry.
 * Required RBAC permissions are limited to reading/watching `Nodes`, `Namespaces`, and `Pods` (patching `Namespace` cooldown annotations and `Pod` `force-sync` annotations), managing `NamespaceOffloading` resources, emitting `Events`, and managing leader-election `Leases`.
 

@@ -127,6 +127,14 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, nil
 	}
 
+	if isDaemonSetPod(&stuckPod) {
+		// A DaemonSet places a pod on every node it tolerates, virtual nodes
+		// included: nobody asked to offload it, so it must not enable
+		// offloading for its whole namespace.
+		logger.V(1).Info("Pod belongs to a DaemonSet. Skipping remediation.", "namespace", namespaceName, "pod", podName)
+		return ctrl.Result{}, nil
+	}
+
 	logger.V(1).Info("TRIGGER FAIL-FAST: Pod in OffloadingBackOff intercepted!", "namespace", namespaceName, "pod", podName)
 
 	// Enforce the persisted namespace-level remediation cooldown before mutating
@@ -380,6 +388,12 @@ func isPodTrapped(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// isDaemonSetPod reports whether the pod is controlled by a DaemonSet.
+func isDaemonSetPod(pod *corev1.Pod) bool {
+	owner := metav1.GetControllerOf(pod)
+	return owner != nil && owner.Kind == "DaemonSet"
 }
 
 // LiqoTrapPredicate filters pod events to current OffloadingBackOff states.
