@@ -9,10 +9,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
-// TestLiqoTrapPredicate verifies that only trapped pod events enqueue
-// remediation work and that delete events are ignored.
+// TestLiqoTrapPredicate verifies that only non-DaemonSet trapped pod events
+// enqueue remediation work and that delete events are ignored.
 func TestLiqoTrapPredicate(t *testing.T) {
 	pred := LiqoTrapPredicate()
+	isController := true
 
 	// Healthy pods should be ignored.
 	healthyPod := &corev1.Pod{
@@ -26,20 +27,37 @@ func TestLiqoTrapPredicate(t *testing.T) {
 		Status:     corev1.PodStatus{Reason: "OffloadingBackOff"},
 	}
 
-	// Create events only trigger for trapped pods.
+	// Trapped DaemonSet pods should be filtered out before entering the queue.
+	trappedDaemonSetPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "trapped-ds-pod",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "DaemonSet", Name: "node-agent", UID: "ds-uid", Controller: &isController,
+			}},
+		},
+		Status: corev1.PodStatus{Reason: "OffloadingBackOff"},
+	}
+
+	// Create events only trigger for non-DaemonSet trapped pods.
 	if pred.Create(event.CreateEvent{Object: healthyPod}) {
 		t.Errorf("Expected healthy pod creation to be ignored")
 	}
 	if !pred.Create(event.CreateEvent{Object: trappedPod}) {
 		t.Errorf("Expected trapped pod creation to trigger Reconcile")
 	}
+	if pred.Create(event.CreateEvent{Object: trappedDaemonSetPod}) {
+		t.Errorf("Expected trapped DaemonSet pod creation to be ignored")
+	}
 
-	// Update events evaluate the new object for the trapped condition.
+	// Update events evaluate the new object for the trapped condition and owner.
 	if pred.Update(event.UpdateEvent{ObjectOld: healthyPod, ObjectNew: healthyPod}) {
 		t.Errorf("Expected healthy pod update to be ignored")
 	}
 	if !pred.Update(event.UpdateEvent{ObjectOld: healthyPod, ObjectNew: trappedPod}) {
 		t.Errorf("Expected trapped pod update to trigger Reconcile")
+	}
+	if pred.Update(event.UpdateEvent{ObjectOld: healthyPod, ObjectNew: trappedDaemonSetPod}) {
+		t.Errorf("Expected trapped DaemonSet pod update to be ignored")
 	}
 
 	// Delete events require no remediation.

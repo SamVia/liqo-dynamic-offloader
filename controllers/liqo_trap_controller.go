@@ -396,17 +396,18 @@ func isDaemonSetPod(pod *corev1.Pod) bool {
 	return owner != nil && owner.Kind == "DaemonSet"
 }
 
-// LiqoTrapPredicate filters pod events to current OffloadingBackOff states.
-// Delete events are ignored because a deleted pod no longer needs remediation.
+// LiqoTrapPredicate filters pod events to current OffloadingBackOff states on
+// non-DaemonSet pods. Delete events are ignored because a deleted pod no longer
+// needs remediation.
 func LiqoTrapPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
 			pod, ok := e.Object.(*corev1.Pod)
-			return ok && isPodTrapped(pod)
+			return ok && isPodTrapped(pod) && !isDaemonSetPod(pod)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			newPod, ok := e.ObjectNew.(*corev1.Pod)
-			return ok && isPodTrapped(newPod)
+			return ok && isPodTrapped(newPod) && !isDaemonSetPod(newPod)
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool { return false },
 	}
