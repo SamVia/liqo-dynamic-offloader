@@ -56,7 +56,7 @@ By default (`--cleanup-auto-created-only=true`) only the policies created by the
 In each namespace with `NamespaceOffloading/offloading`, a pod counts as active if it:
 
 * Runs on a remote virtual node,
-* Targets a remote cluster via `kubernetes.io/hostname`, `liqo.io/remote-cluster-id`, or `liqo.io/type=virtual-node`,
+* Targets a remote cluster via `kubernetes.io/hostname`, `liqo.io/remote-cluster-id`, or `liqo.io/type=virtual-node`, in its `nodeSelector` or in its required `nodeAffinity` (only when every alternative leads to a remote node, so the "remote cluster or local node" affinity that Liqo adds to pods does not count),
 * Is `Pending` while destined for a remote virtual node, or
 * Is terminating (`DeletionTimestamp` set), keeping offloading active throughout graceful shutdown.
 

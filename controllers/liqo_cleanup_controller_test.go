@@ -441,6 +441,113 @@ func TestLiqoCleanupReconciler_DaemonSetPods(t *testing.T) {
 	}
 }
 
+// requiredAffinity builds a required node affinity from the given terms.
+func requiredAffinity(terms ...corev1.NodeSelectorTerm) *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms},
+	}}
+}
+
+// inTerm builds a node selector term with a single "key In values" requirement.
+func inTerm(key string, values ...string) corev1.NodeSelectorTerm {
+	return corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+		Key: key, Operator: corev1.NodeSelectorOpIn, Values: values,
+	}}}
+}
+
+// TestPodTargetsAllowedCluster verifies how a pod that is not scheduled yet is
+// recognized as bound to an eligible remote cluster, through its node selector
+// or its required node affinity.
+func TestPodTargetsAllowedCluster(t *testing.T) {
+	ctx := context.TODO()
+	localOrVirtual := corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{{
+		Key: consts.TypeLabel, Operator: corev1.NodeSelectorOpNotIn, Values: []string{consts.TypeNode},
+	}}}
+	virtualNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "remote-vk", Labels: map[string]string{consts.TypeLabel: consts.TypeNode}}}
+	localNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "local-worker"}}
+
+	tests := []struct {
+		name           string
+		targetClusters []string
+		spec           corev1.PodSpec
+		want           bool
+	}{
+		{name: "No constraints", spec: corev1.PodSpec{}, want: false},
+		{name: "nodeSelector virtual node", spec: corev1.PodSpec{NodeSelector: map[string]string{consts.TypeLabel: consts.TypeNode}}, want: true},
+		{name: "nodeSelector remote cluster ID", spec: corev1.PodSpec{NodeSelector: map[string]string{consts.RemoteClusterID: "cluster-remote"}}, want: true},
+		{name: "nodeSelector cluster not in target list", targetClusters: []string{"cluster-remote"},
+			spec: corev1.PodSpec{NodeSelector: map[string]string{consts.RemoteClusterID: "cluster-other"}}, want: false},
+		{name: "Affinity virtual node", spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(consts.TypeLabel, consts.TypeNode))}, want: true},
+		{name: "Affinity allowed remote cluster", targetClusters: []string{"cluster-remote"},
+			spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(consts.RemoteClusterID, "cluster-remote"))}, want: true},
+		{name: "Affinity cluster not in target list", targetClusters: []string{"cluster-remote"},
+			spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(consts.RemoteClusterID, "cluster-remote", "cluster-other"))}, want: false},
+		{name: "Affinity hostname of a virtual node", spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(corev1.LabelHostname, "remote-vk"))}, want: true},
+		{name: "Affinity hostname of a local node", spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(corev1.LabelHostname, "local-worker"))}, want: false},
+		{name: "Affinity added by Liqo: remote cluster OR local node", targetClusters: []string{"cluster-remote"},
+			spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(consts.RemoteClusterID, "cluster-remote"), localOrVirtual)}, want: false},
+		{name: "Pod affinity merged with Liqo's: every alternative is remote", targetClusters: []string{"cluster-remote"},
+			spec: corev1.PodSpec{Affinity: requiredAffinity(
+				corev1.NodeSelectorTerm{MatchExpressions: append(inTerm(consts.TypeLabel, consts.TypeNode).MatchExpressions, inTerm(consts.RemoteClusterID, "cluster-remote").MatchExpressions...)},
+				corev1.NodeSelectorTerm{MatchExpressions: append(inTerm(consts.TypeLabel, consts.TypeNode).MatchExpressions, localOrVirtual.MatchExpressions...)},
+			)}, want: true},
+		{name: "Preferred affinity only is ignored", spec: corev1.PodSpec{Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{Weight: 1, Preference: inTerm(consts.TypeLabel, consts.TypeNode)}},
+		}}}, want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &LiqoCleanupReconciler{Client: newCleanupTestClient(t, virtualNode, localNode), TargetClusters: tt.targetClusters}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "demo"}, Spec: tt.spec}
+			if got := r.podTargetsAllowedCluster(ctx, pod); got != tt.want {
+				t.Errorf("podTargetsAllowedCluster() = %v; want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestLiqoCleanupReconciler_PendingRemotePods verifies that an unscheduled pod
+// bound to the virtual node keeps the policy alive, whether it asks for it
+// through a node selector or through a node affinity.
+func TestLiqoCleanupReconciler_PendingRemotePods(t *testing.T) {
+	ctx := context.TODO()
+	expired := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+
+	tests := []struct {
+		name string
+		spec corev1.PodSpec
+	}{
+		{name: "nodeSelector liqo.io/type=virtual-node", spec: corev1.PodSpec{NodeSelector: map[string]string{consts.TypeLabel: consts.TypeNode}}},
+		{name: "nodeSelector liqo.io/remote-cluster-id", spec: corev1.PodSpec{NodeSelector: map[string]string{consts.RemoteClusterID: "cluster-remote"}}},
+		{name: "Node affinity on the virtual node", spec: corev1.PodSpec{Affinity: requiredAffinity(inTerm(consts.TypeLabel, consts.TypeNode))}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pending := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "pending", Namespace: "demo"},
+				Spec:       tt.spec,
+				Status:     corev1.PodStatus{Phase: corev1.PodPending},
+			}
+			fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", expired), pending)
+			reconciler := &LiqoCleanupReconciler{Client: fakeClient, CleanupDelay: 10 * time.Minute, AutoCreatedOnly: true}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo"}}
+			if _, err := reconciler.Reconcile(ctx, req); err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			checkCR := &offloadingv1beta1.NamespaceOffloading{}
+			if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, checkCR); err != nil {
+				t.Fatalf("The policy was deleted while a pending remote pod still needs it: %v", err)
+			}
+			if checkCR.GetAnnotations()[emptySinceAnnotation] != "" {
+				t.Errorf("Expected the countdown to be canceled")
+			}
+		})
+	}
+}
+
 // TestLiqoCleanupReconciler_PolicyEventWithoutPods covers the restart cases:
 // a request coming from a NamespaceOffloading event in a namespace with no
 // pods at all, which no pod event would ever trigger.
