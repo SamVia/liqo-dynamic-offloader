@@ -151,9 +151,6 @@ func TestLiqoCleanupReconciler_Reconcile(t *testing.T) {
 			fakeClient := fake.NewClientBuilder().
 				WithScheme(s).
 				WithObjects(tt.existingObjects...).
-				WithIndex(&corev1.Pod{}, "metadata.namespace", func(obj client.Object) []string {
-					return []string{obj.GetNamespace()}
-				}).
 				Build()
 
 			recorder := events.NewFakeRecorder(100)
@@ -227,9 +224,6 @@ func TestLiqoCleanupReconciler_EdgeCases(t *testing.T) {
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(s).
 		WithObjects(ns, offloadCR).
-		WithIndex(&corev1.Pod{}, "metadata.namespace", func(obj client.Object) []string {
-			return []string{obj.GetNamespace()}
-		}).
 		Build()
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace}}
 
@@ -279,9 +273,6 @@ func TestLiqoCleanupReconciler_InvalidEmptySince(t *testing.T) {
 	fakeClient := fake.NewClientBuilder().
 		WithScheme(s).
 		WithObjects(createCleanupNamespace(namespace), createCleanupOffloadingCR(namespace, "2026-11-03 10:01")).
-		WithIndex(&corev1.Pod{}, "metadata.namespace", func(obj client.Object) []string {
-			return []string{obj.GetNamespace()}
-		}).
 		Build()
 	recorder := events.NewFakeRecorder(10)
 	reconciler := &LiqoCleanupReconciler{
@@ -333,9 +324,6 @@ func newCleanupTestClient(t *testing.T, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().
 		WithScheme(newCleanupTestScheme(t)).
 		WithObjects(objs...).
-		WithIndex(&corev1.Pod{}, "metadata.namespace", func(obj client.Object) []string {
-			return []string{obj.GetNamespace()}
-		}).
 		Build()
 }
 
@@ -545,6 +533,35 @@ func TestLiqoCleanupReconciler_PendingRemotePods(t *testing.T) {
 				t.Errorf("Expected the countdown to be canceled")
 			}
 		})
+	}
+}
+
+// TestLiqoCleanupReconciler_OtherNamespacePods verifies that only the pods of
+// the reconciled namespace are counted: a remote pod in another namespace must
+// not keep the policy alive.
+func TestLiqoCleanupReconciler_OtherNamespacePods(t *testing.T) {
+	ctx := context.TODO()
+	expired := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+	otherPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "remote", Namespace: "other"},
+		Spec:       corev1.PodSpec{NodeName: "cluster-remote"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	fakeClient := newCleanupTestClient(t, createCleanupNamespace("demo"), createAutoCreatedCleanupOffloadingCR("demo", expired), otherPod)
+	reconciler := &LiqoCleanupReconciler{
+		Client:          fakeClient,
+		TargetClusters:  []string{"cluster-remote"},
+		CleanupDelay:    10 * time.Minute,
+		AutoCreatedOnly: true,
+	}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "demo"}}
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, &offloadingv1beta1.NamespaceOffloading{})
+	if err == nil {
+		t.Errorf("Expected the policy to be deleted: the only remote pod belongs to another namespace")
 	}
 }
 

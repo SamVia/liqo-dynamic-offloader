@@ -111,9 +111,9 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	var podList corev1.PodList
-	// Use the namespace field index registered in SetupWithManager so the
-	// cache can select only pods belonging to this reconciliation request.
-	if err := r.List(ctx, &podList, client.MatchingFields{"metadata.namespace": namespace}); err != nil {
+	// The cache indexes pods by namespace on its own, so this reads only the
+	// pods of this namespace.
+	if err := r.List(ctx, &podList, client.InNamespace(namespace)); err != nil {
 		logger.Error(err, "Failed to list pods in namespace")
 		return ctrl.Result{}, err
 	}
@@ -485,16 +485,6 @@ func LiqoCleanupPolicyPredicate() predicate.Predicate {
 // SetupWithManager registers the cleanup reconciler for pod events and for the
 // creation of NamespaceOffloading policies, each with its own predicate.
 func (r *LiqoCleanupReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, "metadata.namespace", func(rawObj client.Object) []string {
-		pod, ok := rawObj.(*corev1.Pod)
-		if !ok {
-			return nil
-		}
-		return []string{pod.Namespace}
-	}); err != nil {
-		return err
-	}
-
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("liqo-cleanup").
 		For(&corev1.Pod{}, builder.WithPredicates(LiqoCleanupPredicate())).

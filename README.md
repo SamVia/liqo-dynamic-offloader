@@ -81,7 +81,7 @@ The operator is configured through command-line flags (mapped under `config.*` i
 | `--cleanup-blacklist-labels` | Namespace `key=value` labels that disable Cleanup. | *(empty)* |
 | `--trap-backoff` | Wait duration before rechecking a trapped pod. | `2s` |
 | `--trap-max-force-sync` | Force-sync attempts per trapped pod before giving up. `0` means unlimited. | `5` |
-| `--cleanup-delay` | Countdown before deleting an empty offloading policy. `0` disables automatic cleanup. | `10s` |
+| `--cleanup-delay` | Countdown before deleting an empty offloading policy. `0` disables automatic cleanup. A short value restores namespace isolation quickly; recreating the policy later costs about 0.5 s (see the startup latency benchmark). | `30s` |
 | `--cleanup-auto-created-only` | Cleans up only the policies created by the Trap Controller (`dynamic-offloader.liqo.io/auto-created=true`). `false` also cleans up policies created by hand. | `true` |
 | `--enable-trap` | Enables the LiqoTrap controller (auto-offloading of trapped pods). | `true` |
 | `--enable-cleanup` | Enables the LiqoCleanup controller (auto-removal of empty offloading policies). | `true` |

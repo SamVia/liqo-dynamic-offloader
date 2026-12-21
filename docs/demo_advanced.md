@@ -132,7 +132,7 @@ Delete the workload to make `default` idle of remote pods:
 kubectl --context kind-cluster-local delete deployment liqo-trap-deployment -n default
 ```
 
-While the pod is terminating, [`LiqoCleanupReconciler`](../controllers/liqo_cleanup_controller.go) keeps the policy active. Once the pod exits completely and active remote pods reach `0`, the controller stamps `dynamic-offloader.liqo.io/empty-since` on the policy and waits `--cleanup-delay` (`10s`):
+While the pod is terminating, [`LiqoCleanupReconciler`](../controllers/liqo_cleanup_controller.go) keeps the policy active. Once the pod exits completely and active remote pods reach `0`, the controller stamps `dynamic-offloader.liqo.io/empty-since` on the policy and waits `--cleanup-delay` (`10s` in this demo, `30s` by default):
 
 ```bash
 kubectl --context kind-cluster-local get namespaceoffloading offloading -n default \
