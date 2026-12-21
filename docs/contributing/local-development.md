@@ -207,7 +207,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) ru
 * Full Ginkgo E2E suite (`make e2e`) on two `kind` clusters peered with Liqo.
 * Container image build and **Trivy** `CRITICAL`/`HIGH` vulnerability scan (non-publishing on pull requests, and gating GHCR publication on `main` and `v*` tags).
 
-Pushes to `main` publish `ghcr.io/samvia/liqo-dynamic-offloader:latest` and commit-SHA tags; version tags (`v0.2.0`) publish `0.2.0` and `0.2` tags. Changes under `charts/` publish chart releases to `gh-pages` via Helm Chart Releaser (bump `version` and `appVersion` in `charts/liqo-dynamic-offloader/Chart.yaml` beforehand).
+Pushes to `main` publish `ghcr.io/samvia/liqo-dynamic-offloader:latest` and commit-SHA tags; version tags (`v0.3.0`) publish `0.3.0` and `0.3` tags. Changes under `charts/` publish chart releases to `gh-pages` via Helm Chart Releaser (bump `version` and `appVersion` in `charts/liqo-dynamic-offloader/Chart.yaml` beforehand).
 
 ## Repository Structure
 

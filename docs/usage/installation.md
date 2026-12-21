@@ -64,10 +64,10 @@ If you deploy via custom manifests instead of Helm, reference the published GHCR
 spec:
   containers:
   - name: manager
-    image: ghcr.io/samvia/liqo-dynamic-offloader:0.2.0
+    image: ghcr.io/samvia/liqo-dynamic-offloader:0.3.0
 ```
 
-Prefer a pinned version tag (e.g. `0.2.0`) over `latest` for reproducible deployments.
+Prefer a pinned version tag (e.g. `0.3.0`) over `latest` for reproducible deployments.
 
 ## Uninstall
 
