@@ -1,10 +1,12 @@
-# Namespace Isolation Baseline
+# Playground Requirements & Namespace Isolation Baseline
 
-Peering two clusters with [Liqo](https://liqo.io/) exposes a remote virtual node in the local cluster, but keeps every namespace isolated by default until a `NamespaceOffloading` resource authorizes cross-cluster execution. This example provisions a two-cluster `kind` playground and observes how Liqo's Virtual Kubelet blocks workloads (`OffloadingBackOff`) when no offloading policy exists.
+Peering two clusters with [Liqo](https://liqo.io/) exposes a remote virtual node in the local cluster, but keeps every namespace isolated by default until a `NamespaceOffloading` resource authorizes cross-cluster execution.
+
+This guide provisions the two-cluster `kind` playground used across all examples and demonstrates how Liqo's Virtual Kubelet blocks workloads (`OffloadingBackOff`) when no offloading policy exists.
 
 ## Provision the playground
 
-Ensure Docker, [`kind`](https://kind.sigs.k8s.io/), `kubectl`, and `liqoctl` (`v1.3.0` or newer) are installed on your workstation.
+Ensure Docker, [`kind`](https://kind.sigs.k8s.io/), `kubectl`, Helm 3, and `liqoctl` (`v1.3.0` or newer) are installed on your workstation.
 
 > **Tip:** To run all playground provisioning commands automatically in a single step, execute `./scripts/1-setup.sh` from the repository root.
 
@@ -59,7 +61,7 @@ Ensure Docker, [`kind`](https://kind.sigs.k8s.io/), `kubectl`, and `liqoctl` (`v
    No resources found
    ```
 
-## Schedule a workload onto the virtual node
+## Observe the baseline isolation (`OffloadingBackOff`)
 
 If you are reusing an existing playground, ensure no local or Helm instance of `liqo-dynamic-offloader` is running (`./scripts/0-reset.sh`).
 
@@ -93,9 +95,7 @@ spec:
 EOF
 ```
 
-> **Tip:** [`scripts/2-demo.sh`](../scripts/2-demo.sh) applies this same manifest while streaming live pod status and formatted `ReflectionDisabled` alerts in your terminal.
-
-## Inspect the Virtual Kubelet rejection
+> **Tip:** [`scripts/2-demo-isolation.sh`](../../scripts/2-demo-isolation.sh) applies this same manifest while streaming live pod status and formatted `ReflectionDisabled` alerts in your terminal.
 
 Because the workload satisfies both the node selector and the virtual-node taint toleration, the standard Kubernetes scheduler assigns the pod to `cluster-remote`. However, Liqo's Virtual Kubelet acts as a second enforcement boundary and refuses to reflect the pod because `default` has no `NamespaceOffloading` policy.
 
@@ -133,9 +133,9 @@ No resources found in default namespace.
 
 Without manual intervention (`liqoctl offload namespace default`) or `liqo-dynamic-offloader`, the pod remains stalled in `OffloadingBackOff` indefinitely.
 
-## Tear down the playground
+## Clean up or continue
 
-To remove only the trapped deployment and keep the two peered clusters running for [On-Demand Offloading & Automatic Cleanup (`demo_advanced.md`)](demo_advanced.md):
+To remove only the trapped deployment and keep the two peered clusters running for the [Quick Start](quick-start.md):
 
 ```bash
 kubectl --context kind-cluster-local delete deployment liqo-trap-deployment -n default
