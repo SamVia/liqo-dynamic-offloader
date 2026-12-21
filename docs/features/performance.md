@@ -1,6 +1,6 @@
 # Startup Latency Benchmark
 
-[`scripts/9-benchmark-startup.sh`](../scripts/9-benchmark-startup.sh) measures how much time `liqo-dynamic-offloader` adds to pod startup compared to offloading a namespace manually before deploying workloads.
+[`scripts/9-benchmark-startup.sh`](../../scripts/9-benchmark-startup.sh) measures how much time `liqo-dynamic-offloader` adds to pod startup compared to offloading a namespace manually before deploying workloads.
 
 The script sets up two `kind` clusters peered with Liqo if they are not already running, builds and loads the operator image from the local working tree, runs each scenario in fresh namespaces, and removes its temporary namespaces and Helm release on exit.
 
@@ -41,11 +41,11 @@ Scenarios A, B, and D time the full path from `kubectl apply` to `Available=True
 
 To keep measurements focused on control-plane work rather than image downloads or leftovers from earlier iterations:
 
-- Workloads use the `registry.k8s.io/pause` image already cached in the remote `kind` node (`pause:3.10`, `imagePullPolicy: IfNotPresent`), so image pull time is zero and container startup is immediate.
-- Elapsed time is read from a monotonic clock (`time.monotonic_ns()`, falling back to `/proc/uptime`) around `kubectl wait --for=condition=Available`, which uses the Kubernetes watch API rather than polling.
-- After every run, the script checks `kind-cluster-remote` directly and fails if the reflected pod is not `Running` and `Ready=True`.
-- An untimed warmup run is executed before Scenario A and again after deploying the operator (once its logs confirm leader lease acquisition, so the `NamespaceOffloading` informer cache is already synced).
-- Between runs, the script waits synchronously (`--wait=true`) for the `Deployment`, `NamespaceOffloading` finalizers, and `Namespace` to be deleted so background teardown on Liqo's `NamespaceMap` controller does not overlap with the next measurement.
+* Workloads use the `registry.k8s.io/pause` image already cached in the remote `kind` node (`pause:3.10`, `imagePullPolicy: IfNotPresent`), so image pull time is zero and container startup is immediate.
+* Elapsed time is read from a monotonic clock (`time.monotonic_ns()`, falling back to `/proc/uptime`) around `kubectl wait --for=condition=Available`, which uses the Kubernetes watch API rather than polling.
+* After every run, the script checks `kind-cluster-remote` directly and fails if the reflected pod is not `Running` and `Ready=True`.
+* An untimed warmup run is executed before Scenario A and again after deploying the operator (once its logs confirm leader lease acquisition, so the `NamespaceOffloading` informer cache is already synced).
+* Between runs, the script waits synchronously (`--wait=true`) for the `Deployment`, `NamespaceOffloading` finalizers, and `Namespace` to be deleted so background teardown on Liqo's `NamespaceMap` controller does not overlap with the next measurement.
 
 ## Results (30 runs per scenario)
 
@@ -62,6 +62,6 @@ Both `kind` clusters and Liqo control planes ran on the same host (Intel Core i5
 
 First-pod overhead (`B - A`) is `+0.495 s` on the mean (`2.115 s` to `2.610 s`) and `+0.508 s` on the median (`2.094 s` to `2.602 s`).
 
-Notice that `+0.50 s` is much shorter than `--trap-backoff=2s`. When the first pod hits `OffloadingBackOff`, the Trap controller creates `NamespaceOffloading` right away (~50 ms) and requeues the pod check for `2s` later. Liqo `v1.3.0` usually finishes creating the remote namespace and updating `NamespaceMap` in ~0.4-0.5 s, which lets the Virtual Kubelet's own workqueue retry reflect the pod before the `2s` timer even fires. When the requeue runs, `isPodTrapped` sees the pod is already running and does nothing; `force-sync` is only needed when the Virtual Kubelet's exponential backoff has already grown past that window.
+Notice that `+0.50 s` is much shorter than `--trap-backoff=2s`. When the first pod hits `OffloadingBackOff`, the Trap controller creates `NamespaceOffloading` right away (~50 ms) and requeues the pod check for `2s` later. Liqo `v1.3.0` usually finishes creating the remote namespace and updating `NamespaceMap` in ~0.4–0.5 s, which lets the Virtual Kubelet's own workqueue retry reflect the pod before the `2s` timer even fires. When the requeue runs, `isPodTrapped` sees the pod is already running and does nothing; `force-sync` is only needed when the Virtual Kubelet's exponential backoff has already grown past that window.
 
-For the second pod (`D - A`), the difference is `-0.147 s` on the mean and `-0.156 s` on the median, well within the standard deviation of both series (`0.18-0.19 s`). Once the namespace is offloaded, new pods do not enter `OffloadingBackOff` and are ignored in memory by `LiqoTrapPredicate`.
+For the second pod (`D - A`), the difference is `-0.147 s` on the mean and `-0.156 s` on the median, well within the standard deviation of both series (`0.18–0.19 s`). Once the namespace is offloaded, new pods do not enter `OffloadingBackOff` and are ignored in memory by `LiqoTrapPredicate`.

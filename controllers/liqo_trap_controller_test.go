@@ -641,6 +641,55 @@ func TestLiqoTrapReconciler_PolicyCreatedConcurrently(t *testing.T) {
 	}
 }
 
+// TestLiqoTrapReconciler_PodOwner verifies that trapped pods controlled by a
+// DaemonSet are ignored, while pods with any other owner are remediated.
+func TestLiqoTrapReconciler_PodOwner(t *testing.T) {
+	ctx := context.TODO()
+	isController := true
+
+	tests := []struct {
+		name       string
+		ownerKind  string
+		wantPolicy bool
+	}{
+		{name: "DaemonSet pod is ignored", ownerKind: "DaemonSet", wantPolicy: false},
+		{name: "ReplicaSet pod is remediated", ownerKind: "ReplicaSet", wantPolicy: true},
+		{name: "Pod without owner is remediated", ownerKind: "", wantPolicy: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := createStuckPod("stuck-pod", "demo")
+			if tt.ownerKind != "" {
+				pod.OwnerReferences = []metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: tt.ownerKind, Name: "owner", UID: "owner-uid", Controller: &isController,
+				}}
+			}
+			fakeClient := fake.NewClientBuilder().WithScheme(newTrapTestScheme(t)).
+				WithObjects(createNamespace("demo", nil), pod).Build()
+			reconciler := &LiqoTrapReconciler{Client: fakeClient, BackoffDuration: time.Second}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stuck-pod", Namespace: "demo"}}
+			result, err := reconciler.Reconcile(ctx, req)
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if !tt.wantPolicy && result.RequeueAfter != 0 {
+				t.Errorf("An ignored pod must not be requeued, got RequeueAfter=%v", result.RequeueAfter)
+			}
+
+			policy := &offloadingv1beta1.NamespaceOffloading{}
+			err = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, policy)
+			if client.IgnoreNotFound(err) != nil {
+				t.Fatalf("Failed to read the policy: %v", err)
+			}
+			if gotPolicy := err == nil; gotPolicy != tt.wantPolicy {
+				t.Errorf("Policy created = %v; want %v", gotPolicy, tt.wantPolicy)
+			}
+		})
+	}
+}
+
 // TestLiqoTrapReconciler_ClusterSelectorSpec verifies that created
 // NamespaceOffloading policies populate ClusterSelector with TargetClusters
 // when configured, or initialize an empty NodeSelectorTerms slice otherwise.

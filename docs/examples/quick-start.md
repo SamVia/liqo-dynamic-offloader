@@ -1,14 +1,14 @@
-# In-Cluster Helm Deployment & Filtering Policies
+# Quick Start: Helm Deployment & Filtering Policies
 
-This example deploys the packaged `liqo-dynamic-offloader` Helm chart inside `cluster-local` using the published GHCR container image, configures glob and label namespace filters, and verifies on-demand offloading, policy exclusion, idle cleanup, and Prometheus metrics across three test namespaces:
+This walkthrough deploys the packaged `liqo-dynamic-offloader` Helm chart inside `cluster-local` using the published GHCR container image, configures glob and label namespace filters, and verifies on-demand offloading, policy exclusion, idle cleanup, and Prometheus metrics across three test namespaces:
 
 * `demo-allowed`: eligible for automatic offloading and cleanup.
 * `demo-system`: excluded by the `*-system` namespace glob pattern (`--excluded-namespaces`).
 * `demo-labeled`: excluded by the `dynamic-offloader.liqo.io/ignore-trap=true` namespace label (`--trap-blacklist-labels`).
 
-## Provision the playground
+## Prerequisites
 
-Ensure Docker, `kind`, `kubectl`, Helm 3, and `liqoctl` (`v1.3.0` or newer) are installed, and that the two-cluster playground (`cluster-local` peered with `cluster-remote`) from [Namespace Isolation Baseline (`demo_base.md`)](demo_base.md#provision-the-playground) is running:
+Ensure the two-cluster playground (`cluster-local` peered with `cluster-remote`) from [Playground Requirements](requirements.md#provision-the-playground) is running:
 
 ```bash
 chmod +x scripts/*.sh
@@ -16,11 +16,11 @@ chmod +x scripts/*.sh
 ./scripts/0-reset.sh
 ```
 
-> **Tip:** [`scripts/3-demo-complete.sh`](../scripts/3-demo-complete.sh) automates every step in this guide end-to-end. Follow the commands below to run and inspect each phase interactively.
+> **Tip:** [`scripts/3-demo-helm.sh`](../../scripts/3-demo-helm.sh) automates every step in this guide end-to-end. Follow the commands below to run and inspect each phase interactively.
 
 ## Deploy the operator with Helm
 
-Install the Helm chart into `default` with metrics enabled, namespace exclusions configured, `--trap-backoff=5s`, and `--cleanup-delay=15s`:
+Install the local Helm chart into `default` (matching `scripts/3-demo-helm.sh`; for production installs from the published Helm repository into `liqo-system`, see [Installation](../usage/installation.md)) with metrics enabled, namespace exclusions configured, `--trap-backoff=5s`, and `--cleanup-delay=15s`:
 
 ```bash
 kubectl config use-context kind-cluster-local
@@ -151,7 +151,7 @@ demo-system    trap-deployment-5d9c7f8b6c-q3r8t   0/1     OffloadingBackOff   0 
 
 2. **Query the operator's Prometheus metrics:**
 
-   Forward local port `18080` to the pod's loopback metrics listener (`:8080`) and filter for `liqo_*` series (in-cluster Prometheus instances scrape the `kube-rbac-proxy` HTTPS endpoint on `:8443` via `ServiceMonitor`; see [`metrics.md`](metrics.md)):
+   Forward local port `18080` to the pod's loopback metrics listener (`:8080`) and filter for `liqo_*` series (in-cluster Prometheus instances scrape the `kube-rbac-proxy` HTTPS endpoint on `:8443` via `ServiceMonitor`; see [Prometheus Metrics](../usage/prometheus-metrics.md)):
 
    ```bash
    kubectl port-forward -n default deployment/liqo-dynamic-offloader 18080:8080 >/dev/null 2>&1 &
@@ -172,22 +172,22 @@ demo-system    trap-deployment-5d9c7f8b6c-q3r8t   0/1     OffloadingBackOff   0 
 To execute this entire workflow (including cleanup assertions, metrics output, and live operator log streaming) in one command:
 
 ```bash
-./scripts/3-demo-complete.sh
+./scripts/3-demo-helm.sh
 ```
 
-Pass `--dry-run` (`./scripts/3-demo-complete.sh --dry-run`) to log intended Trap/Cleanup decisions without creating or deleting `NamespaceOffloading` resources, or customize execution with environment variables:
+Pass `--dry-run` (`./scripts/3-demo-helm.sh --dry-run`) to log intended Trap/Cleanup decisions without creating or deleting `NamespaceOffloading` resources, or customize execution with environment variables:
 
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `TARGET_CLUSTER_ID` | Comma-separated Liqo target cluster IDs | `cluster-remote` |
 | `DEMO_REMOTE_CLUSTER` | Virtual node hostname targeted by test pods | `cluster-remote` |
 | `IMAGE_REPOSITORY` | Container image repository | `ghcr.io/samvia/liqo-dynamic-offloader` |
-| `IMAGE_TAG` | Container image tag (e.g. `0.2.0`) | `latest` |
+| `IMAGE_TAG` | Container image tag (e.g. `0.3.0`) | `latest` |
 | `IMAGE_PULL_POLICY` | Kubernetes image pull policy | `Always` |
 | `HELM_RELEASE` | Helm release name | `liqo-dynamic-offloader` |
 | `OPERATOR_NAMESPACE` | Namespace for the Helm release | `default` |
 
-> **Local source alternative:** [`scripts/4-locale.sh`](../scripts/4-locale.sh) runs these same three namespace filtering scenarios plus idle cleanup directly via `go run ./main.go` without Helm or a container image pull (`./scripts/4-locale.sh --dry-run` also supported).
+> **Local source alternative:** To run these same scenarios directly from Go source without Helm or pulling a container image, see [Local Development](../contributing/local-development.md) or run [`scripts/4-demo-local.sh`](../../scripts/4-demo-local.sh).
 
 ## Tear down the playground
 

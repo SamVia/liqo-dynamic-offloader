@@ -10,6 +10,7 @@ import (
 	"github.com/liqotech/liqo/pkg/consts"
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -110,9 +111,9 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	var podList corev1.PodList
-	// Use the namespace field index registered in SetupWithManager so the
-	// cache can select only pods belonging to this reconciliation request.
-	if err := r.List(ctx, &podList, client.MatchingFields{"metadata.namespace": namespace}); err != nil {
+	// The cache indexes pods by namespace on its own, so this reads only the
+	// pods of this namespace.
+	if err := r.List(ctx, &podList, client.InNamespace(namespace)); err != nil {
 		logger.Error(err, "Failed to list pods in namespace")
 		return ctrl.Result{}, err
 	}
@@ -122,6 +123,13 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// NamespaceOffloading policy to complete scheduling.
 	activeOffloadedPods := 0
 	for _, pod := range podList.Items {
+		if isDaemonSetPod(&pod) {
+			// The Trap controller never enables offloading for DaemonSet pods,
+			// so they must not keep a policy alive either: they stay on the
+			// virtual node and the count would never reach zero.
+			continue
+		}
+
 		explicitTarget := r.podTargetsAllowedCluster(ctx, &pod)
 		scheduledRemote := r.isLiqoRemotePod(ctx, &pod)
 
@@ -299,26 +307,109 @@ func (r *LiqoCleanupReconciler) checkRemoteNode(ctx context.Context, nodeName st
 	return false
 }
 
-// podTargetsAllowedCluster checks whether a pod explicitly targets an eligible
-// remote cluster through its node selector.
+// podTargetsAllowedCluster checks whether a pod, possibly not scheduled yet,
+// can only run on an eligible remote cluster, as requested by its node
+// selector or by its required node affinity.
 func (r *LiqoCleanupReconciler) podTargetsAllowedCluster(ctx context.Context, pod *corev1.Pod) bool {
-	if pod.Spec.NodeSelector == nil {
+	return r.nodeSelectorTargetsAllowedCluster(ctx, pod.Spec.NodeSelector) ||
+		r.nodeAffinityTargetsAllowedCluster(ctx, pod.Spec.Affinity)
+}
+
+// nodeSelectorTargetsAllowedCluster checks whether a node selector only
+// matches eligible remote nodes.
+func (r *LiqoCleanupReconciler) nodeSelectorTargetsAllowedCluster(ctx context.Context, selector map[string]string) bool {
+	if selector[consts.TypeLabel] == consts.TypeNode {
+		return true
+	}
+	if remoteID, ok := selector[consts.RemoteClusterID]; ok {
+		return r.clusterIDAllowed(remoteID)
+	}
+	return r.remoteNodeAllowed(ctx, selector[corev1.LabelHostname])
+}
+
+// nodeAffinityTargetsAllowedCluster checks whether the required node affinity
+// only matches eligible remote nodes. Its terms are alternatives (OR), so every
+// term must lead to a remote node: Liqo itself adds a "remote cluster OR local
+// node" affinity to the pods of offloaded namespaces when the policy selects
+// clusters, and those pods may well run locally. Preferred affinity is ignored
+// because it does not bind the scheduler.
+func (r *LiqoCleanupReconciler) nodeAffinityTargetsAllowedCluster(ctx context.Context, affinity *corev1.Affinity) bool {
+	if affinity == nil || affinity.NodeAffinity == nil || affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		return false
 	}
-	if pod.Spec.NodeSelector[consts.TypeLabel] == consts.TypeNode {
-		return true
+	terms := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) == 0 {
+		return false
 	}
-	if remoteID, ok := pod.Spec.NodeSelector[consts.RemoteClusterID]; ok {
-		if len(r.TargetClusters) > 0 {
-			return r.clusterAllowed(remoteID)
+	for _, term := range terms {
+		if !r.termTargetsAllowedCluster(ctx, term) {
+			return false
 		}
-		return true
 	}
-	target := pod.Spec.NodeSelector[corev1.LabelHostname]
+	return true
+}
+
+// termTargetsAllowedCluster checks whether a node selector term only matches
+// eligible remote nodes. Its requirements must all hold (AND), so a single
+// requirement that only matches eligible remote nodes is enough.
+func (r *LiqoCleanupReconciler) termTargetsAllowedCluster(ctx context.Context, term corev1.NodeSelectorTerm) bool {
+	isRemoteNode := func(name string) bool { return r.remoteNodeAllowed(ctx, name) }
+	for _, req := range term.MatchExpressions {
+		if req.Operator != corev1.NodeSelectorOpIn || len(req.Values) == 0 {
+			continue
+		}
+		switch req.Key {
+		case consts.TypeLabel:
+			if allMatch(req.Values, func(v string) bool { return v == consts.TypeNode }) {
+				return true
+			}
+		case consts.RemoteClusterID:
+			if allMatch(req.Values, r.clusterIDAllowed) {
+				return true
+			}
+		case corev1.LabelHostname:
+			if allMatch(req.Values, isRemoteNode) {
+				return true
+			}
+		}
+	}
+	for _, req := range term.MatchFields {
+		if req.Key == metav1.ObjectNameField && req.Operator == corev1.NodeSelectorOpIn &&
+			len(req.Values) > 0 && allMatch(req.Values, isRemoteNode) {
+			return true
+		}
+	}
+	return false
+}
+
+// clusterIDAllowed checks a remote cluster ID against --target-cluster-ids;
+// any remote cluster is allowed when the list is empty.
+func (r *LiqoCleanupReconciler) clusterIDAllowed(clusterID string) bool {
 	if len(r.TargetClusters) > 0 {
-		return r.clusterAllowed(target)
+		return r.clusterAllowed(clusterID)
 	}
-	return r.checkRemoteNode(ctx, target) || strings.HasPrefix(target, "virtual-node-")
+	return true
+}
+
+// remoteNodeAllowed checks whether the named node is an eligible remote node.
+func (r *LiqoCleanupReconciler) remoteNodeAllowed(ctx context.Context, nodeName string) bool {
+	if nodeName == "" {
+		return false
+	}
+	if len(r.TargetClusters) > 0 {
+		return r.clusterAllowed(nodeName)
+	}
+	return r.checkRemoteNode(ctx, nodeName) || strings.HasPrefix(nodeName, "virtual-node-")
+}
+
+// allMatch reports whether every value satisfies match.
+func allMatch(values []string, match func(string) bool) bool {
+	for _, v := range values {
+		if !match(v) {
+			return false
+		}
+	}
+	return true
 }
 
 // clusterAllowed verifies that a cluster ID is in the configured allowlist.
@@ -394,16 +485,6 @@ func LiqoCleanupPolicyPredicate() predicate.Predicate {
 // SetupWithManager registers the cleanup reconciler for pod events and for the
 // creation of NamespaceOffloading policies, each with its own predicate.
 func (r *LiqoCleanupReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &corev1.Pod{}, "metadata.namespace", func(rawObj client.Object) []string {
-		pod, ok := rawObj.(*corev1.Pod)
-		if !ok {
-			return nil
-		}
-		return []string{pod.Namespace}
-	}); err != nil {
-		return err
-	}
-
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("liqo-cleanup").
 		For(&corev1.Pod{}, builder.WithPredicates(LiqoCleanupPredicate())).

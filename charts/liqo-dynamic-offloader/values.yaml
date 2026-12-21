@@ -1,7 +1,7 @@
 image:
   repository: ghcr.io/samvia/liqo-dynamic-offloader
   pullPolicy: IfNotPresent
-  tag: "0.2.0"
+  tag: "0.3.0"
 
 imagePullSecrets: []
 
@@ -32,7 +32,7 @@ affinity: {}
 config:
   targetClusterIDs: ""
   allowedNamespaces: ""
-  excludedNamespaces: "kube-*,*-system,local-path-storage"
+  excludedNamespaces: "kube-*,*-system,openshift-*,local-path-storage"
   trapWhitelistLabels: ""
   trapBlacklistLabels: ""
   cleanupWhitelistLabels: ""
@@ -40,7 +40,8 @@ config:
   trapBackoff: "2s"
   # Force-sync attempts per trapped pod before giving up (0 = unlimited).
   trapMaxForceSync: 5
-  cleanupDelay: "10s"
+  # Time a policy must stay without remote pods before it is deleted (0 = never).
+  cleanupDelay: "30s"
   # Clean up only the policies created by the Trap controller. Set to false to
   # also clean up policies created by hand (e.g. with liqoctl offload namespace).
   cleanupAutoCreatedOnly: true
