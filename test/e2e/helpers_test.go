@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+	"time"
 
 	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
 	"github.com/liqotech/liqo/pkg/consts"
@@ -147,6 +148,54 @@ func clusterSelectorValues(policy *offloadingv1beta1.NamespaceOffloading) []stri
 		}
 	}
 	return values
+}
+
+func anyPod(*corev1.Pod) bool { return true }
+
+// emptySince returns a poll function reading the Cleanup countdown start
+// stored on the policy, or "" when the policy or the annotation is missing.
+func emptySince(ns string) func() string {
+	return func() string {
+		policy, err := getPolicy(ns)
+		if err != nil {
+			return ""
+		}
+		return policy.GetAnnotations()["dynamic-offloader.liqo.io/empty-since"]
+	}
+}
+
+// scaleOperator sets the replicas of the operator Deployment.
+func scaleOperator(replicas int) {
+	GinkgoHelper()
+	mustRun("kubectl", "--context", kubeContext(cfg.localCluster), "-n", operatorNamespace,
+		"scale", "deployment/"+helmRelease, fmt.Sprintf("--replicas=%d", replicas))
+}
+
+// stopOperator scales the operator to zero and waits until its pods are gone.
+// The operator is always restarted after the spec, even if the spec fails, so
+// the following specs find it running.
+func stopOperator() {
+	GinkgoHelper()
+	DeferCleanup(startOperator)
+	scaleOperator(0)
+	Eventually(func() (int, error) {
+		var pods corev1.PodList
+		err := k8sClient.List(context.Background(), &pods, client.InNamespace(operatorNamespace),
+			client.MatchingLabels{"app.kubernetes.io/name": "liqo-dynamic-offloader"})
+		return len(pods.Items), err
+	}).WithTimeout(2 * time.Minute).Should(BeZero())
+}
+
+// startOperator scales the operator back to one replica and waits until it
+// holds the leader lease, i.e. until its controllers are running. It is a
+// no-op wait when the operator is already running.
+func startOperator() {
+	GinkgoHelper()
+	scaleOperator(1)
+	mustRun("kubectl", "--context", kubeContext(cfg.localCluster), "-n", operatorNamespace,
+		"rollout", "status", "deployment/"+helmRelease, "--timeout=180s")
+	Eventually(operatorLogs).WithTimeout(2 * time.Minute).
+		Should(MatchRegexp("(?i)successfully acquired lease"))
 }
 
 func operatorPodName() (string, error) {

@@ -66,4 +66,43 @@ var _ = Describe("Liqo dynamic offloader", func() {
 		Expect(deleteTrapDeployment(ns)).To(Succeed())
 		Consistently(policyExists(ns)).WithTimeout(2*cleanupDelay + 10*time.Second).Should(BeTrue())
 	})
+
+	It("cleans up a policy whose namespace lost its last pod while the operator was down", func() {
+		ns := createNamespace("e2e-restart", nil)
+		createTrapDeployment(ns)
+		Eventually(policyExists(ns)).WithTimeout(podTimeout).Should(BeTrue())
+		Eventually(trapPodMatches(ns, runningOn(cfg.remoteCluster))).WithTimeout(podTimeout).Should(BeTrue())
+
+		By("stopping the operator")
+		stopOperator()
+
+		By("deleting the last pod of the namespace while the operator is down")
+		Expect(deleteTrapDeployment(ns)).To(Succeed())
+		Eventually(trapPodMatches(ns, anyPod)).WithTimeout(podTimeout).Should(BeFalse())
+		Expect(policyExists(ns)()).To(BeTrue(), "nobody should delete the policy while the operator is down")
+
+		By("restarting the operator: no pod event will wake Cleanup up for this namespace")
+		startOperator()
+		Eventually(policyExists(ns)).WithTimeout(cleanupDelay + 90*time.Second).Should(BeFalse())
+	})
+
+	It("completes a cleanup countdown interrupted by a restart", func() {
+		ns := createNamespace("e2e-countdown", nil)
+		createTrapDeployment(ns)
+		Eventually(policyExists(ns)).WithTimeout(podTimeout).Should(BeTrue())
+		Eventually(trapPodMatches(ns, runningOn(cfg.remoteCluster))).WithTimeout(podTimeout).Should(BeTrue())
+
+		By("deleting the workload and waiting for the countdown to start")
+		Expect(deleteTrapDeployment(ns)).To(Succeed())
+		Eventually(emptySince(ns)).WithTimeout(podTimeout).ShouldNot(BeEmpty())
+
+		By("stopping the operator before the countdown expires, then letting it expire")
+		stopOperator()
+		time.Sleep(cleanupDelay)
+		Expect(policyExists(ns)()).To(BeTrue(), "nobody should delete the policy while the operator is down")
+
+		By("restarting the operator: the expired countdown must be completed")
+		startOperator()
+		Eventually(policyExists(ns)).WithTimeout(90 * time.Second).Should(BeFalse())
+	})
 })
