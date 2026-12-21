@@ -140,7 +140,7 @@ helm upgrade --install liqo-dynamic-offloader \
   charts/liqo-dynamic-offloader \
   --namespace liqo-system \
   --create-namespace \
-  --set image.tag=0.2.0 \
+  --set image.tag=0.3.0 \
   --set config.targetClusterIDs=cluster-remote
 ```
 
@@ -236,7 +236,7 @@ make docker-build IMG=yourusername/liqo-dynamic-offloader:latest
         image: ghcr.io/samvia/liqo-dynamic-offloader:latest
 ```
 
-Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.2.0`) over `latest` for reproducible deployments.
+Prefer a pinned version tag (e.g. `ghcr.io/samvia/liqo-dynamic-offloader:0.3.0`) over `latest` for reproducible deployments.
 
 ## Repository Structure
 
