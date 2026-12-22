@@ -1,5 +1,17 @@
 {{- if .Values.metrics.enabled }}
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "liqo-dynamic-offloader.fullname" . }}-metrics-reader
+  labels:
+    {{- include "liqo-dynamic-offloader.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs:
+      - "/metrics"
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ include "liqo-dynamic-offloader.fullname" . }}-auth-delegator

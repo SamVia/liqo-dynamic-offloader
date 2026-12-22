@@ -1,8 +1,39 @@
 # Metrics & Observability
 
-This document lists the Prometheus metrics exposed by `liqo-dynamic-offloader` and surrounding `controller-runtime` and Liqo components. When `metrics.enabled=true` is set in the Helm chart, metrics are served over HTTPS (`:8443`) through `kube-rbac-proxy` alongside a Prometheus Operator `ServiceMonitor`.
+This document lists the Prometheus metrics exposed by `liqo-dynamic-offloader` and surrounding `controller-runtime` and Liqo components. When `metrics.enabled=true` is set in the Helm chart, the manager binds its metrics listener to `127.0.0.1:8080` and exposes it to the cluster over HTTPS (`:8443`) through `kube-rbac-proxy`, alongside a `metrics-reader` `ClusterRole` and a Prometheus Operator `ServiceMonitor`.
 
 > **Note:** The metrics and PromQL queries below were tested with [k8s-metrics-explorer](https://github.com/SamVia/k8s-metrics-explorer).
+
+## Scraping & Manual Verification (`:8443`)
+
+`kube-rbac-proxy` authenticates incoming Bearer tokens via Kubernetes `TokenReview` and checks via `SubjectAccessReview` that the caller has `get` permission on the `/metrics` non-resource URL (granted by the chart's `<fullname>-metrics-reader` `ClusterRole`).
+
+To verify the `:8443` HTTPS endpoint manually (assuming the chart is installed as `liqo-dynamic-offloader` in `liqo-system` with `--set metrics.enabled=true`):
+
+```bash
+NS=liqo-system
+
+# 1. Bind a test ServiceAccount to the chart's metrics-reader ClusterRole
+kubectl create serviceaccount metrics-client -n "$NS"
+kubectl create clusterrolebinding metrics-client-reader \
+  --clusterrole=liqo-dynamic-offloader-liqo-dynamic-offloader-metrics-reader \
+  --serviceaccount="${NS}:metrics-client"
+
+# 2. Mint a short-lived Bearer token and query :8443 via kube-rbac-proxy
+TOKEN=$(kubectl create token metrics-client -n "$NS")
+kubectl port-forward -n "$NS" deployment/liqo-dynamic-offloader 8443:8443 >/dev/null 2>&1 &
+PF_PID=$!
+sleep 2
+
+curl -sk -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics | grep -E '^liqo_'
+
+# 3. Clean up the port-forward and temporary RBAC resources
+kill "$PF_PID"
+kubectl delete clusterrolebinding metrics-client-reader
+kubectl delete serviceaccount metrics-client -n "$NS"
+```
+
+*(For Prometheus Operator deployments, bind your Prometheus `ServiceAccount` to `<fullname>-metrics-reader` if its existing `ClusterRole` does not already include `nonResourceURLs: ["/metrics"]`.)*
 
 ## 1. Custom Operator Metrics
 

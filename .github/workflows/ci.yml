@@ -81,7 +81,9 @@ jobs:
         run: helm lint charts/liqo-dynamic-offloader
 
       - name: Render chart
-        run: helm template liqo-dynamic-offloader charts/liqo-dynamic-offloader --namespace liqo-system
+        run: |
+          helm template liqo-dynamic-offloader charts/liqo-dynamic-offloader --namespace liqo-system
+          helm template liqo-dynamic-offloader charts/liqo-dynamic-offloader --namespace liqo-system --set metrics.enabled=true
 
   shell-check:
     name: Validate Demo Scripts

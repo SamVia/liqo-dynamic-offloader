@@ -4,7 +4,7 @@ Deploys the `liqo-dynamic-offloader` controller manager with cluster-scoped RBAC
 
 ## Metrics
 
-Metrics are disabled by default. Set `metrics.enabled=true` to deploy the `kube-rbac-proxy` sidecar, its HTTPS `Service` (`:8443`), the delegated authorization RBAC binding, and a Prometheus Operator `ServiceMonitor` (requires Prometheus Operator CRDs in the cluster).
+Metrics are disabled by default. Set `metrics.enabled=true` to deploy the `kube-rbac-proxy` sidecar, its HTTPS `Service` (`:8443`), the `metrics-reader` `ClusterRole` and `system:auth-delegator` RBAC binding, and a Prometheus Operator `ServiceMonitor` (requires Prometheus Operator CRDs in the cluster).
 
 ## Webhook Support
 
