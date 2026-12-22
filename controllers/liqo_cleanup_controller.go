@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -84,7 +83,7 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	namespace := req.Namespace
 
 	// Fail fast: validate namespace name patterns BEFORE any API server Get
-	if !r.isNamespaceNameAllowed(namespace) {
+	if !isNamespaceNameAllowed(namespace, r.AllowedNamespaces, r.ExcludedNamespaces) {
 		return ctrl.Result{}, nil
 	}
 
@@ -93,7 +92,7 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if !r.isNamespaceLabelsAllowed(&ns) {
+	if !isNamespaceLabelsAllowed(&ns, r.WhitelistLabels, r.BlacklistLabels) {
 		// Protected namespaces must not have their offloading policy changed.
 		return ctrl.Result{}, nil
 	}
@@ -251,47 +250,6 @@ func (r *LiqoCleanupReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	return ctrl.Result{}, nil
-}
-
-// isNamespaceNameAllowed evaluates globbing patterns on the namespace name
-// BEFORE issuing any API server calls. If an exclusion pattern matches or if
-// an inclusion pattern is defined and not matched, it returns false.
-func (r *LiqoCleanupReconciler) isNamespaceNameAllowed(namespaceName string) bool {
-	for _, pattern := range r.ExcludedNamespaces {
-		if matched, _ := filepath.Match(pattern, namespaceName); matched {
-			return false
-		}
-	}
-	if len(r.AllowedNamespaces) > 0 {
-		matchedAny := false
-		for _, pattern := range r.AllowedNamespaces {
-			if matched, _ := filepath.Match(pattern, namespaceName); matched {
-				matchedAny = true
-				break
-			}
-		}
-		if !matchedAny {
-			return false
-		}
-	}
-	return true
-}
-
-// isNamespaceLabelsAllowed applies label-based whitelist and blacklist policies.
-func (r *LiqoCleanupReconciler) isNamespaceLabelsAllowed(ns *corev1.Namespace) bool {
-	for k, v := range r.BlacklistLabels {
-		if val, exists := ns.Labels[k]; exists && (v == "" || val == v) {
-			return false
-		}
-	}
-	if len(r.WhitelistLabels) > 0 {
-		for k, v := range r.WhitelistLabels {
-			if val, exists := ns.Labels[k]; !exists || (v != "" && val != v) {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // checkRemoteNode verifies whether a scheduled node is a Liqo remote endpoint

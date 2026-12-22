@@ -9,24 +9,23 @@ import (
 )
 
 func TestIsNamespaceNameAllowed(t *testing.T) {
-	r := &LiqoCleanupReconciler{
-		ExcludedNamespaces: []string{"kube-*"},
-		AllowedNamespaces:  []string{"tenant-*"},
-	}
-
 	tests := []struct {
 		name      string
 		namespace string
+		allowed   []string
+		excluded  []string
 		want      bool
 	}{
-		{"Excluded pattern matches", "kube-system", false},
-		{"Allowed pattern matches", "tenant-a", true},
-		{"Allowed pattern mismatch", "default", false},
+		{"Excluded pattern matches", "kube-system", []string{"tenant-*"}, []string{"kube-*"}, false},
+		{"Exclusion wins over allowlist", "tenant-system", []string{"tenant-*"}, []string{"*-system"}, false},
+		{"Allowed pattern matches", "tenant-a", []string{"tenant-*"}, []string{"kube-*"}, true},
+		{"Allowed pattern mismatch", "default", []string{"tenant-*"}, []string{"kube-*"}, false},
+		{"Empty allowlist permits non-excluded namespace", "default", nil, []string{"kube-*"}, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := r.isNamespaceNameAllowed(tt.namespace); got != tt.want {
+			if got := isNamespaceNameAllowed(tt.namespace, tt.allowed, tt.excluded); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
@@ -34,17 +33,16 @@ func TestIsNamespaceNameAllowed(t *testing.T) {
 }
 
 func TestIsNamespaceLabelsAllowed(t *testing.T) {
-	r := &LiqoCleanupReconciler{
-		BlacklistLabels: map[string]string{"ignore": "true"},
-		WhitelistLabels: map[string]string{"managed-by": "liqo"},
-	}
+	whitelist := map[string]string{"managed-by": "liqo"}
+	blacklist := map[string]string{"ignore": "true", "frozen": ""}
 
 	tests := []struct {
 		name   string
 		labels map[string]string
 		want   bool
 	}{
-		{"Blacklisted label present", map[string]string{"ignore": "true"}, false},
+		{"Blacklisted key=value present", map[string]string{"managed-by": "liqo", "ignore": "true"}, false},
+		{"Blacklisted key-only match present", map[string]string{"managed-by": "liqo", "frozen": "any"}, false},
 		{"Whitelisted label missing", map[string]string{"other": "value"}, false},
 		{"Whitelisted label mismatch", map[string]string{"managed-by": "helm"}, false},
 		{"Valid labels", map[string]string{"managed-by": "liqo"}, true},
@@ -53,7 +51,7 @@ func TestIsNamespaceLabelsAllowed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: tt.labels}}
-			if got := r.isNamespaceLabelsAllowed(ns); got != tt.want {
+			if got := isNamespaceLabelsAllowed(ns, whitelist, blacklist); got != tt.want {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})

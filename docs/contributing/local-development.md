@@ -227,6 +227,7 @@ Pushes to `main` publish `ghcr.io/samvia/liqo-dynamic-offloader:latest` and comm
 │   └── rbac/
 │       └── role.yaml
 ├── controllers/
+│   ├── filters.go
 │   ├── filters_test.go
 │   ├── liqo_cleanup_controller.go
 │   ├── liqo_cleanup_controller_test.go
