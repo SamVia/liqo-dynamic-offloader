@@ -758,4 +758,31 @@ func TestLiqoTrapReconciler_ClusterSelectorSpec(t *testing.T) {
 			t.Errorf("Expected empty NodeSelectorTerms, got: %+v", policy.Spec.ClusterSelector.NodeSelectorTerms)
 		}
 	})
+
+	t.Run("With custom offloading strategies sets configured spec fields", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(s).
+			WithObjects(createNamespace("custom-strat", nil), createStuckPod("stuck-pod", "custom-strat")).Build()
+		reconciler := &LiqoTrapReconciler{
+			Client:                   fakeClient,
+			NamespaceMappingStrategy: offloadingv1beta1.EnforceSameNameMappingStrategyType,
+			PodOffloadingStrategy:    offloadingv1beta1.RemotePodOffloadingStrategyType,
+			BackoffDuration:          time.Millisecond,
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stuck-pod", Namespace: "custom-strat"}}
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+
+		policy := &offloadingv1beta1.NamespaceOffloading{}
+		if err := fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "custom-strat"}, policy); err != nil {
+			t.Fatalf("Expected NamespaceOffloading to exist: %v", err)
+		}
+		if policy.Spec.NamespaceMappingStrategy != offloadingv1beta1.EnforceSameNameMappingStrategyType {
+			t.Errorf("NamespaceMappingStrategy = %q; want %q", policy.Spec.NamespaceMappingStrategy, offloadingv1beta1.EnforceSameNameMappingStrategyType)
+		}
+		if policy.Spec.PodOffloadingStrategy != offloadingv1beta1.RemotePodOffloadingStrategyType {
+			t.Errorf("PodOffloadingStrategy = %q; want %q", policy.Spec.PodOffloadingStrategy, offloadingv1beta1.RemotePodOffloadingStrategyType)
+		}
+	})
 }

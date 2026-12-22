@@ -82,6 +82,8 @@ spec:
         - "--trap-blacklist-labels={{ .Values.config.trapBlacklistLabels }}"
         - "--cleanup-whitelist-labels={{ .Values.config.cleanupWhitelistLabels }}"
         - "--cleanup-blacklist-labels={{ .Values.config.cleanupBlacklistLabels }}"
+        - "--namespace-mapping-strategy={{ .Values.config.namespaceMappingStrategy }}"
+        - "--pod-offloading-strategy={{ .Values.config.podOffloadingStrategy }}"
         - "--trap-backoff={{ .Values.config.trapBackoff }}"
         - "--trap-max-force-sync={{ .Values.config.trapMaxForceSync }}"
         - "--cleanup-delay={{ .Values.config.cleanupDelay }}"

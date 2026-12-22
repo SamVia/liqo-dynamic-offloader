@@ -44,7 +44,12 @@ type LiqoTrapReconciler struct {
 	ExcludedNamespaces []string
 	WhitelistLabels    map[string]string
 	BlacklistLabels    map[string]string
-	BackoffDuration    time.Duration
+	// NamespaceMappingStrategy and PodOffloadingStrategy configure the spec of
+	// newly created NamespaceOffloading policies (defaulting to DefaultName and
+	// LocalAndRemote when unset).
+	NamespaceMappingStrategy offloadingv1beta1.NamespaceMappingStrategyType
+	PodOffloadingStrategy    offloadingv1beta1.PodOffloadingStrategyType
+	BackoffDuration          time.Duration
 	// MaxForceSyncAttempts bounds the force-sync patches applied to one pod;
 	// 0 means unlimited.
 	MaxForceSyncAttempts int
@@ -167,6 +172,15 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			}}
 		}
 
+		mappingStrategy := r.NamespaceMappingStrategy
+		if mappingStrategy == "" {
+			mappingStrategy = offloadingv1beta1.DefaultNameMappingStrategyType
+		}
+		podStrategy := r.PodOffloadingStrategy
+		if podStrategy == "" {
+			podStrategy = offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType
+		}
+
 		offloadCR = &offloadingv1beta1.NamespaceOffloading{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      consts.DefaultNamespaceOffloadingName,
@@ -177,8 +191,8 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 				},
 			},
 			Spec: offloadingv1beta1.NamespaceOffloadingSpec{
-				NamespaceMappingStrategy: offloadingv1beta1.DefaultNameMappingStrategyType,
-				PodOffloadingStrategy:    offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType,
+				NamespaceMappingStrategy: mappingStrategy,
+				PodOffloadingStrategy:    podStrategy,
 				ClusterSelector:          clusterSelector,
 			},
 		}

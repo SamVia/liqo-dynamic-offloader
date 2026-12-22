@@ -13,6 +13,8 @@ The operator is configured through command-line flags, which are mapped under `c
 | `--trap-blacklist-labels` | Namespace `key=value` labels that disable Trap remediation. | *(empty)* |
 | `--cleanup-whitelist-labels` | Namespace `key=value` labels required to enable Cleanup. | *(empty)* |
 | `--cleanup-blacklist-labels` | Namespace `key=value` labels that disable Cleanup. | *(empty)* |
+| `--namespace-mapping-strategy` | `NamespaceMappingStrategy` written on auto-created `NamespaceOffloading` policies (`DefaultName` or `EnforceSameName`). | `DefaultName` |
+| `--pod-offloading-strategy` | `PodOffloadingStrategy` written on auto-created `NamespaceOffloading` policies (`LocalAndRemote` or `Remote`). | `LocalAndRemote` |
 | `--trap-backoff` | Wait duration before rechecking a trapped pod. | `2s` |
 | `--trap-max-force-sync` | Force-sync attempts per trapped pod before giving up. `0` means unlimited. | `5` |
 | `--cleanup-delay` | Countdown before deleting an empty offloading policy. `0` disables automatic cleanup. A short value restores namespace isolation quickly; recreating the policy later costs about 0.5 s (see [Performance & Benchmarks](../features/performance.md)). | `30s` |

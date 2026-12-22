@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ func main() {
 	var trapBlacklist string
 	var cleanupWhitelist string
 	var cleanupBlacklist string
+	var namespaceMappingStrategy string
+	var podOffloadingStrategy string
 	var trapBackoff time.Duration
 	var trapMaxForceSync int
 	var cleanupDelay time.Duration
@@ -55,6 +58,9 @@ func main() {
 	flag.StringVar(&cleanupWhitelist, "cleanup-whitelist-labels", "", "Comma-separated key=value labels REQUIRED on namespace to ALLOW Cleanup.")
 	flag.StringVar(&cleanupBlacklist, "cleanup-blacklist-labels", "", "Comma-separated key=value labels on namespace to PREVENT Cleanup.")
 
+	flag.StringVar(&namespaceMappingStrategy, "namespace-mapping-strategy", string(offloadingv1beta1.DefaultNameMappingStrategyType), "NamespaceMappingStrategy for created NamespaceOffloading policies (DefaultName or EnforceSameName).")
+	flag.StringVar(&podOffloadingStrategy, "pod-offloading-strategy", string(offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType), "PodOffloadingStrategy for created NamespaceOffloading policies (LocalAndRemote or Remote).")
+
 	flag.DurationVar(&trapBackoff, "trap-backoff", 2*time.Second, "Wait duration before verifying stuck pod.")
 	flag.IntVar(&trapMaxForceSync, "trap-max-force-sync", 5, "Maximum force-sync attempts per trapped pod before giving up. 0 means unlimited.")
 	flag.DurationVar(&cleanupDelay, "cleanup-delay", 30*time.Second, "Delay before cleaning up an empty offloading policy. Set to 0 to disable.")
@@ -75,6 +81,17 @@ func main() {
 	// reconciliation failures use the same structured logging pipeline.
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	setupLog := ctrl.Log.WithName("setup")
+
+	parsedMappingStrategy, err := parseNamespaceMappingStrategy(namespaceMappingStrategy)
+	if err != nil {
+		setupLog.Error(err, "invalid --namespace-mapping-strategy")
+		os.Exit(1)
+	}
+	parsedPodStrategy, err := parsePodOffloadingStrategy(podOffloadingStrategy)
+	if err != nil {
+		setupLog.Error(err, "invalid --pod-offloading-strategy")
+		os.Exit(1)
+	}
 
 	// Enable Leader Election so only one replica mutates cluster state while
 	// standby replicas remain available for failover.
@@ -109,16 +126,18 @@ func main() {
 	// Register the Trap reconciler only when enabled.
 	if enableTrap {
 		if err = (&controllers.LiqoTrapReconciler{
-			Client:               mgr.GetClient(),
-			TargetClusters:       targetClusters,
-			AllowedNamespaces:    allowedNsList,
-			ExcludedNamespaces:   excludedNsList,
-			WhitelistLabels:      parseLabels(trapWhitelist),
-			BlacklistLabels:      parseLabels(trapBlacklist),
-			BackoffDuration:      trapBackoff,
-			MaxForceSyncAttempts: trapMaxForceSync,
-			Recorder:             mgr.GetEventRecorder("liqo-trap"),
-			DryRun:               dryRun,
+			Client:                   mgr.GetClient(),
+			TargetClusters:           targetClusters,
+			AllowedNamespaces:        allowedNsList,
+			ExcludedNamespaces:       excludedNsList,
+			WhitelistLabels:          parseLabels(trapWhitelist),
+			BlacklistLabels:          parseLabels(trapBlacklist),
+			NamespaceMappingStrategy: parsedMappingStrategy,
+			PodOffloadingStrategy:    parsedPodStrategy,
+			BackoffDuration:          trapBackoff,
+			MaxForceSyncAttempts:     trapMaxForceSync,
+			Recorder:                 mgr.GetEventRecorder("liqo-trap"),
+			DryRun:                   dryRun,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "LiqoTrap")
 			os.Exit(1)
@@ -161,6 +180,8 @@ func main() {
 		"TrapBlacklist", trapBlacklist,
 		"CleanupWhitelist", cleanupWhitelist,
 		"CleanupBlacklist", cleanupBlacklist,
+		"NamespaceMappingStrategy", parsedMappingStrategy,
+		"PodOffloadingStrategy", parsedPodStrategy,
 		"TrapBackoff", trapBackoff,
 		"TrapMaxForceSync", trapMaxForceSync,
 		"CleanupDelay", cleanupDelay,
@@ -201,4 +222,34 @@ func parseLabels(val string) map[string]string {
 		res[key] = strings.TrimSpace(value)
 	}
 	return res
+}
+
+// parseNamespaceMappingStrategy validates --namespace-mapping-strategy against
+// the strategies supported for automatic policy creation. SelectedName is
+// rejected because it requires an explicit per-namespace remote name.
+func parseNamespaceMappingStrategy(val string) (offloadingv1beta1.NamespaceMappingStrategyType, error) {
+	switch offloadingv1beta1.NamespaceMappingStrategyType(strings.TrimSpace(val)) {
+	case offloadingv1beta1.DefaultNameMappingStrategyType:
+		return offloadingv1beta1.DefaultNameMappingStrategyType, nil
+	case offloadingv1beta1.EnforceSameNameMappingStrategyType:
+		return offloadingv1beta1.EnforceSameNameMappingStrategyType, nil
+	default:
+		return "", fmt.Errorf("unsupported namespace mapping strategy %q (must be %q or %q)",
+			val, offloadingv1beta1.DefaultNameMappingStrategyType, offloadingv1beta1.EnforceSameNameMappingStrategyType)
+	}
+}
+
+// parsePodOffloadingStrategy validates --pod-offloading-strategy against the
+// strategies that allow remote execution. Local is rejected because a policy
+// created to rescue a trapped remote pod must permit remote scheduling.
+func parsePodOffloadingStrategy(val string) (offloadingv1beta1.PodOffloadingStrategyType, error) {
+	switch offloadingv1beta1.PodOffloadingStrategyType(strings.TrimSpace(val)) {
+	case offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType:
+		return offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType, nil
+	case offloadingv1beta1.RemotePodOffloadingStrategyType:
+		return offloadingv1beta1.RemotePodOffloadingStrategyType, nil
+	default:
+		return "", fmt.Errorf("unsupported pod offloading strategy %q (must be %q or %q)",
+			val, offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType, offloadingv1beta1.RemotePodOffloadingStrategyType)
+	}
 }

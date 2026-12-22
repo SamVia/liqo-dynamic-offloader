@@ -3,6 +3,8 @@ package main
 import (
 	"reflect"
 	"testing"
+
+	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
 )
 
 func TestParseCSV(t *testing.T) {
@@ -49,6 +51,56 @@ func TestParseLabels(t *testing.T) {
 		result := parseLabels(tt.input)
 		if !reflect.DeepEqual(result, tt.expected) {
 			t.Errorf("parseLabels(%q) = %v; want %v", tt.input, result, tt.expected)
+		}
+	}
+}
+
+func TestParseNamespaceMappingStrategy(t *testing.T) {
+	tests := []struct {
+		input   string
+		want    offloadingv1beta1.NamespaceMappingStrategyType
+		wantErr bool
+	}{
+		{"DefaultName", offloadingv1beta1.DefaultNameMappingStrategyType, false},
+		{" EnforceSameName ", offloadingv1beta1.EnforceSameNameMappingStrategyType, false},
+		{"SelectedName", "", true},
+		{"", "", true},
+		{"invalid", "", true},
+	}
+
+	for _, tt := range tests {
+		got, err := parseNamespaceMappingStrategy(tt.input)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("parseNamespaceMappingStrategy(%q) err = %v; wantErr %v", tt.input, err, tt.wantErr)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("parseNamespaceMappingStrategy(%q) = %q; want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
+func TestParsePodOffloadingStrategy(t *testing.T) {
+	tests := []struct {
+		input   string
+		want    offloadingv1beta1.PodOffloadingStrategyType
+		wantErr bool
+	}{
+		{"LocalAndRemote", offloadingv1beta1.LocalAndRemotePodOffloadingStrategyType, false},
+		{" Remote ", offloadingv1beta1.RemotePodOffloadingStrategyType, false},
+		{"Local", "", true},
+		{"", "", true},
+		{"invalid", "", true},
+	}
+
+	for _, tt := range tests {
+		got, err := parsePodOffloadingStrategy(tt.input)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("parsePodOffloadingStrategy(%q) err = %v; wantErr %v", tt.input, err, tt.wantErr)
+			continue
+		}
+		if got != tt.want {
+			t.Errorf("parsePodOffloadingStrategy(%q) = %q; want %q", tt.input, got, tt.want)
 		}
 	}
 }

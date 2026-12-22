@@ -28,7 +28,7 @@ The **Trap Controller** ([`controllers/liqo_trap_controller.go`](../../controlle
 
 Excluded namespaces, terminating pods, and pods controlled by a `DaemonSet` are skipped immediately: a `DaemonSet` reaches the virtual node only because it runs on every node, so its pods must not enable offloading for the whole namespace. For eligible namespaces, the controller:
 
-* Creates `NamespaceOffloading/offloading` in the pod's namespace with `namespaceMappingStrategy: DefaultName` and `podOffloadingStrategy: LocalAndRemote`, labeled `dynamic-offloader.liqo.io/auto-created=true` so the Cleanup Controller can distinguish it from manually created policies, along with the standard `app.kubernetes.io/managed-by=liqo-dynamic-offloader` label.
+* Creates `NamespaceOffloading/offloading` in the pod's namespace using `--namespace-mapping-strategy` (`DefaultName` by default, or `EnforceSameName`) and `--pod-offloading-strategy` (`LocalAndRemote` by default, or `Remote`), labeled `dynamic-offloader.liqo.io/auto-created=true` so the Cleanup Controller can distinguish it from manually created policies, along with the standard `app.kubernetes.io/managed-by=liqo-dynamic-offloader` label.
 * Restricts `clusterSelector` via `liqo.io/remote-cluster-id` when `--target-cluster-ids` is set; otherwise delegates cluster selection to Liqo.
 * Requeues after `--trap-backoff` so Liqo's admission and namespace mapping controllers can provision the remote namespace.
 * Re-reads the pod after the wait and patches `dynamic-offloader.liqo.io/force-sync` only if it is still in `OffloadingBackOff` (if Liqo already reflected the pod during the backoff, nothing is mutated).
