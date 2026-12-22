@@ -92,7 +92,9 @@ const maxForceSyncDelay = 5 * time.Minute
 // The pod is re-read after a requeue because Liqo may recover it without
 // further intervention. If it remains trapped, the force-sync annotation
 // requests a fresh synchronization attempt. A namespace-level remediation
-// timestamp prevents repeated interventions and reconciliation hot-loops.
+// timestamp recorded on policy creation ensures all trapped pods wait out the
+// initial webhook registration window (even across restarts), while per-pod
+// exponential backoff paces subsequent force-sync retries independently.
 func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 	namespaceName := req.Namespace
@@ -141,9 +143,10 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	logger.V(1).Info("TRIGGER FAIL-FAST: Pod in OffloadingBackOff intercepted!", "namespace", namespaceName, "pod", podName)
 
-	// Enforce the persisted namespace-level remediation cooldown before mutating
-	// resources. Persisting this timestamp makes the cooldown survive restarts
-	// and coordinate workers processing multiple trapped pods in one namespace.
+	// Enforce the persisted namespace-level cooldown recorded on policy creation.
+	// Persisting this timestamp makes the initial settle window survive restarts
+	// and keeps concurrent trapped pods in the same namespace from force-syncing
+	// before Liqo's webhooks finish registering.
 	if lastRemediation := ns.GetAnnotations()[lastRemediationAnnotation]; lastRemediation != "" {
 		remediationTime, parseErr := time.Parse(time.RFC3339Nano, lastRemediation)
 		if parseErr == nil {
@@ -219,6 +222,10 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		logger.Info("Policy created. Requeueing to allow Liqo webhooks to register.", "namespace", namespaceName)
 		liqoTrapOffloadingsCreatedTotal.Inc()
 
+		if err := r.persistRemediationBackoff(ctx, namespaceName); err != nil {
+			logger.Error(err, "Failed to persist namespace remediation backoff", "namespace", namespaceName)
+		}
+
 		// Requeue without blocking the worker while Liqo's webhooks and
 		// asynchronous scheduling logic process the new policy.
 		return ctrl.Result{RequeueAfter: r.BackoffDuration}, nil
@@ -275,10 +282,6 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 
-	if err := r.persistRemediationBackoff(ctx, namespaceName); err != nil {
-		logger.Error(err, "Failed to persist namespace remediation backoff", "namespace", namespaceName)
-		return ctrl.Result{}, err
-	}
 	logger.Info("Successfully patched the stuck pod to trigger kubelet sync.", "pod", podName, "attempt", attempts+1)
 
 	// Check again later even without new events, so a pod that stays

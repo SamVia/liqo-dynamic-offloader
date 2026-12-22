@@ -33,7 +33,7 @@ Excluded namespaces, terminating pods, and pods controlled by a `DaemonSet` are 
 * Requeues after `--trap-backoff` so Liqo's admission and namespace mapping controllers can provision the remote namespace.
 * Re-reads the pod after the wait and patches `dynamic-offloader.liqo.io/force-sync` only if it is still in `OffloadingBackOff` (if Liqo already reflected the pod during the backoff, nothing is mutated).
 
-Force-sync retries on the same pod back off exponentially (`--trap-backoff`, doubled each attempt up to 5 minutes) and stop after `--trap-max-force-sync` attempts with a `ForceSyncLimitReached` warning event on the pod. If an existing policy is mid-deletion, the controller waits for deletion to finish before recreating it. If the policy already exists, it respects a namespace-level remediation cooldown. `--dry-run` logs intended actions without mutating cluster state.
+Force-sync retries on the same pod back off exponentially (`--trap-backoff`, doubled each attempt up to 5 minutes) and stop after `--trap-max-force-sync` attempts with a `ForceSyncLimitReached` warning event on the pod. If an existing policy is mid-deletion, the controller waits for deletion to finish before recreating it. A namespace-level cooldown (`dynamic-offloader.liqo.io/last-remediation`) is recorded on policy creation so all trapped pods in the namespace wait `--trap-backoff` for Liqo's webhooks to register (even across restarts), after which each pod paces its own force-sync retries independently. `--dry-run` logs intended actions without mutating cluster state.
 
 ### Cleanup Controller
 

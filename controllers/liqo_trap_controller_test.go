@@ -269,9 +269,10 @@ func TestLiqoTrapReconciler_Reconcile(t *testing.T) {
 				// The policy never exists in dry-run, so a requeue would loop forever.
 				t.Errorf("Dry-run must not requeue, got RequeueAfter=%v", result.RequeueAfter)
 			}
-			if err == nil && result.RequeueAfter > 0 {
-				// A newly created policy is handled on the next reconciliation,
-				// after the controller yields instead of blocking its worker.
+			if err == nil && result.RequeueAfter > 0 && result.RequeueAfter <= reconciler.BackoffDuration {
+				// Wait out the short test backoff so the namespace cooldown
+				// recorded on policy creation expires before the follow-up pass.
+				time.Sleep(result.RequeueAfter + time.Millisecond)
 				_, err = reconciler.Reconcile(ctx, req)
 			}
 			if err != nil {
@@ -785,4 +786,89 @@ func TestLiqoTrapReconciler_ClusterSelectorSpec(t *testing.T) {
 			t.Errorf("PodOffloadingStrategy = %q; want %q", policy.Spec.PodOffloadingStrategy, offloadingv1beta1.RemotePodOffloadingStrategyType)
 		}
 	})
+}
+
+// TestLiqoTrapReconciler_MultiReplicaCooldown verifies that the namespace-level
+// last-remediation cooldown is written on NamespaceOffloading creation (so
+// sibling pods wait out the initial settle window) and is NOT refreshed by
+// force-sync patches (so multiple replicas are not serialized one per backoff).
+func TestLiqoTrapReconciler_MultiReplicaCooldown(t *testing.T) {
+	ctx := context.TODO()
+	s := newTrapTestScheme(t)
+
+	const backoff = 15 * time.Millisecond
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(
+		createNamespace("multi-ns", nil),
+		createStuckPod("web-0", "multi-ns"),
+		createStuckPod("web-1", "multi-ns"),
+	).Build()
+
+	reconciler := &LiqoTrapReconciler{
+		Client:          fakeClient,
+		BackoffDuration: backoff,
+	}
+
+	req0 := ctrl.Request{NamespacedName: types.NamespacedName{Name: "web-0", Namespace: "multi-ns"}}
+	req1 := ctrl.Request{NamespacedName: types.NamespacedName{Name: "web-1", Namespace: "multi-ns"}}
+
+	// 1. First pod creates the policy and records the namespace cooldown.
+	res, err := reconciler.Reconcile(ctx, req0)
+	if err != nil {
+		t.Fatalf("First reconcile failed: %v", err)
+	}
+	if res.RequeueAfter != backoff {
+		t.Fatalf("RequeueAfter = %v; want %v", res.RequeueAfter, backoff)
+	}
+
+	var ns corev1.Namespace
+	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "multi-ns"}, &ns); err != nil {
+		t.Fatalf("Failed to fetch namespace: %v", err)
+	}
+	createdAt := ns.GetAnnotations()[lastRemediationAnnotation]
+	if createdAt == "" {
+		t.Fatalf("Expected %s annotation on namespace after policy creation", lastRemediationAnnotation)
+	}
+
+	// 2. Immediately reconciling the sibling pod must respect the active cooldown
+	// and defer without patching.
+	res, err = reconciler.Reconcile(ctx, req1)
+	if err != nil {
+		t.Fatalf("Sibling reconcile during cooldown failed: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("Expected sibling pod to be deferred during cooldown, got RequeueAfter=%v", res.RequeueAfter)
+	}
+	var pod1 corev1.Pod
+	_ = fakeClient.Get(ctx, req1.NamespacedName, &pod1)
+	if pod1.GetAnnotations()[forceSyncAnnotation] != "" {
+		t.Fatalf("Sibling pod must not be force-synced before cooldown expires")
+	}
+
+	// 3. Once the creation cooldown expires, both pods can be force-synced
+	// back-to-back without refreshing the namespace cooldown.
+	time.Sleep(backoff + 2*time.Millisecond)
+
+	if _, err := reconciler.Reconcile(ctx, req0); err != nil {
+		t.Fatalf("Follow-up reconcile for web-0 failed: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, req1); err != nil {
+		t.Fatalf("Follow-up reconcile for web-1 failed: %v", err)
+	}
+
+	var pod0 corev1.Pod
+	_ = fakeClient.Get(ctx, req0.NamespacedName, &pod0)
+	_ = fakeClient.Get(ctx, req1.NamespacedName, &pod1)
+	if pod0.GetAnnotations()[forceSyncAnnotation] == "" {
+		t.Errorf("Expected web-0 to be patched with force-sync after cooldown")
+	}
+	if pod1.GetAnnotations()[forceSyncAnnotation] == "" {
+		t.Errorf("Expected web-1 to be patched with force-sync immediately after web-0 (not serialized by namespace cooldown)")
+	}
+
+	if err := fakeClient.Get(ctx, types.NamespacedName{Name: "multi-ns"}, &ns); err != nil {
+		t.Fatalf("Failed to re-fetch namespace: %v", err)
+	}
+	if got := ns.GetAnnotations()[lastRemediationAnnotation]; got != createdAt {
+		t.Errorf("%s changed from %q to %q on force-sync; expected it to remain at policy creation time", lastRemediationAnnotation, createdAt, got)
+	}
 }
