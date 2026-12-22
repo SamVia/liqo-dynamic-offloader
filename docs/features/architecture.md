@@ -26,7 +26,7 @@ flowchart LR
 
 The **Trap Controller** ([`controllers/liqo_trap_controller.go`](../../controllers/liqo_trap_controller.go)) watches `Pod` creations and updates. A pod is considered trapped when `OffloadingBackOff` appears in `status.reason`, a container's waiting state, or an init container's waiting state.
 
-Excluded namespaces, terminating pods, and pods controlled by a `DaemonSet` are skipped immediately: a `DaemonSet` reaches the virtual node only because it runs on every node, so its pods must not enable offloading for the whole namespace. For eligible namespaces, the controller:
+Excluded namespaces, terminating pods, and pods controlled by a `DaemonSet` are skipped immediately: a `DaemonSet` reaches the virtual node only because it runs on every node, so its pods must not enable offloading for the whole namespace. When `--require-explicit-liqo-toleration=true` is set, non-`DaemonSet` pods that landed on a virtual node only via a wildcard `operator: Exists` (empty key) toleration are also skipped. For eligible namespaces, the controller:
 
 * Creates `NamespaceOffloading/offloading` in the pod's namespace using `--namespace-mapping-strategy` (`DefaultName` by default, or `EnforceSameName`) and `--pod-offloading-strategy` (`LocalAndRemote` by default, or `Remote`), labeled `dynamic-offloader.liqo.io/auto-created=true` so the Cleanup Controller can distinguish it from manually created policies, along with the standard `app.kubernetes.io/managed-by=liqo-dynamic-offloader` label.
 * Restricts `clusterSelector` via `liqo.io/remote-cluster-id` when `--target-cluster-ids` is set; otherwise delegates cluster selection to Liqo.

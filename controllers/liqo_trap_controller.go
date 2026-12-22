@@ -53,8 +53,12 @@ type LiqoTrapReconciler struct {
 	// MaxForceSyncAttempts bounds the force-sync patches applied to one pod;
 	// 0 means unlimited.
 	MaxForceSyncAttempts int
-	Recorder             events.EventRecorder
-	DryRun               bool
+	// RequireExplicitLiqoToleration skips trapped pods that do not explicitly
+	// tolerate virtual-node.liqo.io/not-allowed (e.g. pods scheduled onto a
+	// virtual node only via a wildcard operator: Exists toleration).
+	RequireExplicitLiqoToleration bool
+	Recorder                      events.EventRecorder
+	DryRun                        bool
 }
 
 // Annotations used to coordinate remediation attempts with Liqo's asynchronous
@@ -138,6 +142,14 @@ func (r *LiqoTrapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		// included: nobody asked to offload it, so it must not enable
 		// offloading for its whole namespace.
 		logger.V(1).Info("Pod belongs to a DaemonSet. Skipping remediation.", "namespace", namespaceName, "pod", podName)
+		return ctrl.Result{}, nil
+	}
+
+	if r.RequireExplicitLiqoToleration && !hasExplicitLiqoToleration(&stuckPod) {
+		// Without an explicit virtual-node.liqo.io/not-allowed toleration,
+		// the pod only landed on the virtual node via a wildcard toleration
+		// (e.g. operator: Exists with empty key) and must not trigger offloading.
+		logger.V(1).Info("Pod has no explicit Liqo virtual-node toleration. Skipping remediation.", "namespace", namespaceName, "pod", podName)
 		return ctrl.Result{}, nil
 	}
 
@@ -369,6 +381,19 @@ func isPodTrapped(pod *corev1.Pod) bool {
 func isDaemonSetPod(pod *corev1.Pod) bool {
 	owner := metav1.GetControllerOf(pod)
 	return owner != nil && owner.Kind == "DaemonSet"
+}
+
+// hasExplicitLiqoToleration reports whether the pod explicitly tolerates
+// Liqo's virtual-node taint (virtual-node.liqo.io/not-allowed), as opposed to
+// matching it incidentally through a wildcard (key: "", operator: Exists)
+// toleration.
+func hasExplicitLiqoToleration(pod *corev1.Pod) bool {
+	for _, t := range pod.Spec.Tolerations {
+		if t.Key == consts.VirtualNodeTolerationKey {
+			return true
+		}
+	}
+	return false
 }
 
 // LiqoTrapPredicate filters pod events to current OffloadingBackOff states on

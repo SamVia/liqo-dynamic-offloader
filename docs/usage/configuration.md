@@ -17,6 +17,7 @@ The operator is configured through command-line flags, which are mapped under `c
 | `--pod-offloading-strategy` | `PodOffloadingStrategy` written on auto-created `NamespaceOffloading` policies (`LocalAndRemote` or `Remote`). | `LocalAndRemote` |
 | `--trap-backoff` | Wait duration before rechecking a trapped pod. | `2s` |
 | `--trap-max-force-sync` | Force-sync attempts per trapped pod before giving up. `0` means unlimited. | `5` |
+| `--require-explicit-liqo-toleration` | Only remediate trapped pods that explicitly tolerate `virtual-node.liqo.io/not-allowed`, ignoring non-`DaemonSet` pods scheduled via wildcard (`operator: Exists`, empty key) tolerations. | `false` |
 | `--cleanup-delay` | Countdown before deleting an empty offloading policy. `0` disables automatic cleanup. A short value restores namespace isolation quickly; recreating the policy later costs about 0.5 s (see [Performance & Benchmarks](../features/performance.md)). | `30s` |
 | `--cleanup-auto-created-only` | Cleans up only policies created by the Trap Controller (`dynamic-offloader.liqo.io/auto-created=true`). `false` also cleans up manually created policies. | `true` |
 | `--enable-trap` | Enables the LiqoTrap controller (auto-offloading of trapped pods). | `true` |

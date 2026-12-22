@@ -872,3 +872,89 @@ func TestLiqoTrapReconciler_MultiReplicaCooldown(t *testing.T) {
 		t.Errorf("%s changed from %q to %q on force-sync; expected it to remain at policy creation time", lastRemediationAnnotation, createdAt, got)
 	}
 }
+
+// TestLiqoTrapReconciler_RequireExplicitLiqoToleration verifies that the opt-in
+// flag ignores pods scheduled via wildcard tolerations while continuing to
+// remediate pods with an explicit virtual-node.liqo.io/not-allowed toleration.
+func TestLiqoTrapReconciler_RequireExplicitLiqoToleration(t *testing.T) {
+	ctx := context.TODO()
+
+	tests := []struct {
+		name              string
+		requireExplicit   bool
+		tolerations       []corev1.Toleration
+		expectPolicyFound bool
+	}{
+		{
+			name:              "Flag disabled: wildcard toleration is remediated",
+			requireExplicit:   false,
+			tolerations:       []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			expectPolicyFound: true,
+		},
+		{
+			name:              "Flag enabled: wildcard toleration (empty key) is ignored",
+			requireExplicit:   true,
+			tolerations:       []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			expectPolicyFound: false,
+		},
+		{
+			name:              "Flag enabled: no tolerations is ignored",
+			requireExplicit:   true,
+			tolerations:       nil,
+			expectPolicyFound: false,
+		},
+		{
+			name:            "Flag enabled: explicit Liqo Equal toleration is remediated",
+			requireExplicit: true,
+			tolerations: []corev1.Toleration{{
+				Key:      consts.VirtualNodeTolerationKey,
+				Operator: corev1.TolerationOpEqual,
+				Value:    "true",
+				Effect:   corev1.TaintEffectNoExecute,
+			}},
+			expectPolicyFound: true,
+		},
+		{
+			name:            "Flag enabled: explicit Liqo Exists toleration is remediated",
+			requireExplicit: true,
+			tolerations: []corev1.Toleration{{
+				Key:      consts.VirtualNodeTolerationKey,
+				Operator: corev1.TolerationOpExists,
+			}},
+			expectPolicyFound: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := createStuckPod("stuck-pod", "demo")
+			pod.Spec.Tolerations = tt.tolerations
+
+			fakeClient := fake.NewClientBuilder().WithScheme(newTrapTestScheme(t)).
+				WithObjects(createNamespace("demo", nil), pod).Build()
+			reconciler := &LiqoTrapReconciler{
+				Client:                        fakeClient,
+				BackoffDuration:               time.Second,
+				RequireExplicitLiqoToleration: tt.requireExplicit,
+			}
+
+			req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "stuck-pod", Namespace: "demo"}}
+			result, err := reconciler.Reconcile(ctx, req)
+			if err != nil {
+				t.Fatalf("Unexpected error: %v", err)
+			}
+			if !tt.expectPolicyFound && result.RequeueAfter != 0 {
+				t.Errorf("An ignored pod must not be requeued, got RequeueAfter=%v", result.RequeueAfter)
+			}
+
+			policy := &offloadingv1beta1.NamespaceOffloading{}
+			err = fakeClient.Get(ctx, types.NamespacedName{Name: consts.DefaultNamespaceOffloadingName, Namespace: "demo"}, policy)
+			if client.IgnoreNotFound(err) != nil {
+				t.Fatalf("Failed to read policy: %v", err)
+			}
+			if gotPolicy := err == nil; gotPolicy != tt.expectPolicyFound {
+				t.Errorf("Policy created = %v; want %v", gotPolicy, tt.expectPolicyFound)
+			}
+		})
+	}
+}

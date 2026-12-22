@@ -44,6 +44,9 @@ config:
   trapBackoff: "2s"
   # Force-sync attempts per trapped pod before giving up (0 = unlimited).
   trapMaxForceSync: 5
+  # Only remediate pods with an explicit virtual-node.liqo.io/not-allowed
+  # toleration (ignores non-DaemonSet pods scheduled via wildcard tolerations).
+  requireExplicitLiqoToleration: false
   # Time a policy must stay without remote pods before it is deleted (0 = never).
   cleanupDelay: "30s"
   # Clean up only the policies created by the Trap controller. Set to false to

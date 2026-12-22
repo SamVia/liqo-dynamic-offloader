@@ -39,6 +39,7 @@ func main() {
 	var podOffloadingStrategy string
 	var trapBackoff time.Duration
 	var trapMaxForceSync int
+	var requireExplicitLiqoToleration bool
 	var cleanupDelay time.Duration
 	var cleanupAutoCreatedOnly bool
 	var dryRun bool
@@ -63,6 +64,7 @@ func main() {
 
 	flag.DurationVar(&trapBackoff, "trap-backoff", 2*time.Second, "Wait duration before verifying stuck pod.")
 	flag.IntVar(&trapMaxForceSync, "trap-max-force-sync", 5, "Maximum force-sync attempts per trapped pod before giving up. 0 means unlimited.")
+	flag.BoolVar(&requireExplicitLiqoToleration, "require-explicit-liqo-toleration", false, "Only remediate trapped pods that explicitly tolerate virtual-node.liqo.io/not-allowed, ignoring pods scheduled via wildcard tolerations.")
 	flag.DurationVar(&cleanupDelay, "cleanup-delay", 30*time.Second, "Delay before cleaning up an empty offloading policy. Set to 0 to disable.")
 	flag.BoolVar(&cleanupAutoCreatedOnly, "cleanup-auto-created-only", true, "Clean up only the offloading policies created by the Trap controller. Set to false to also clean up policies created by hand.")
 	flag.BoolVar(&dryRun, "dry-run", false, "Enable dry-run mode to log actions without modifying cluster state.")
@@ -126,18 +128,19 @@ func main() {
 	// Register the Trap reconciler only when enabled.
 	if enableTrap {
 		if err = (&controllers.LiqoTrapReconciler{
-			Client:                   mgr.GetClient(),
-			TargetClusters:           targetClusters,
-			AllowedNamespaces:        allowedNsList,
-			ExcludedNamespaces:       excludedNsList,
-			WhitelistLabels:          parseLabels(trapWhitelist),
-			BlacklistLabels:          parseLabels(trapBlacklist),
-			NamespaceMappingStrategy: parsedMappingStrategy,
-			PodOffloadingStrategy:    parsedPodStrategy,
-			BackoffDuration:          trapBackoff,
-			MaxForceSyncAttempts:     trapMaxForceSync,
-			Recorder:                 mgr.GetEventRecorder("liqo-trap"),
-			DryRun:                   dryRun,
+			Client:                        mgr.GetClient(),
+			TargetClusters:                targetClusters,
+			AllowedNamespaces:             allowedNsList,
+			ExcludedNamespaces:            excludedNsList,
+			WhitelistLabels:               parseLabels(trapWhitelist),
+			BlacklistLabels:               parseLabels(trapBlacklist),
+			NamespaceMappingStrategy:      parsedMappingStrategy,
+			PodOffloadingStrategy:         parsedPodStrategy,
+			BackoffDuration:               trapBackoff,
+			MaxForceSyncAttempts:          trapMaxForceSync,
+			RequireExplicitLiqoToleration: requireExplicitLiqoToleration,
+			Recorder:                      mgr.GetEventRecorder("liqo-trap"),
+			DryRun:                        dryRun,
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", "LiqoTrap")
 			os.Exit(1)
@@ -184,6 +187,7 @@ func main() {
 		"PodOffloadingStrategy", parsedPodStrategy,
 		"TrapBackoff", trapBackoff,
 		"TrapMaxForceSync", trapMaxForceSync,
+		"RequireExplicitLiqoToleration", requireExplicitLiqoToleration,
 		"CleanupDelay", cleanupDelay,
 		"CleanupAutoCreatedOnly", cleanupAutoCreatedOnly,
 		"MetricsAddr", metricsAddr,
